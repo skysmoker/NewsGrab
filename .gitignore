@@ -1,0 +1,25 @@
+# Настройки окружения
+.env
+
+# Виртуальное окружение
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Сборка exe
+build/
+dist/
+*.spec.bak
+
+# Результаты работы (скачанные новости)
+output/
+
+# Прочее
+*.log
+.DS_Store
+Thumbs.db

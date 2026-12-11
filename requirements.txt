@@ -1,0 +1,6 @@
+trafilatura==2.0.0
+readability-lxml==0.8.4.1
+lxml[html_clean]
+requests==2.32.3
+Pillow==11.1.0
+python-dotenv==1.0.1

@@ -1,0 +1,15 @@
+# Пример списка ссылок для NewsGrab.
+# Одна ссылка на строку. Строки, начинающиеся с #, игнорируются.
+#
+# Запуск:
+#   python news.py links.example.txt
+#   newsgrab.exe links.example.txt
+#
+# ------------------------------------------------------------
+https://soyuz.by/aktualno/naryshkin-rossiya-i-belarus-posledovatelno-vystupayut-protiv-popytok-reabilitacii-nacizma
+https://rg.ru/2026/12/09/marketplejs-dlia-zavoda.html
+https://ria.ru/20261209/zaharova-2137326715.html
+https://belta.by/economics/view/chego-dostig-malyj-i-srednij-biznes-belarusi-za-10-let-i-v-chem-ego-rol-dlja-strany-rasskazali-v-814544-2026/
+https://ru.kabar.kg/news/v-narodnyj-kurultaj-eksperty-rasskazali-o-ego-roli-v-politicheskoj-zhizni-kyrgyzstana/
+https://asia24.media/news/kazakhstan-ratifitsiruet-soglashenie-o-voennykh-ucheniyakh-s-uzbekistanom/
+https://avesta.tj/2026/12/10/eabr-prognoziruet-rost-ekonomiki-tadzhikistana-na-7-7-v-2027-godu/

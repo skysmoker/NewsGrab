@@ -1,16 +1,59 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Сборка exe: pyinstaller newsgrab.spec"""
+"""Сборка двух exe: pyinstaller newsgrab.spec
+
+  dist/newsgrab.exe      — окно с вкладками (без консоли)
+  dist/newsgrab-cli.exe  — командный режим (с консолью)
+"""
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 hiddenimports = (
     collect_submodules("trafilatura")
     + collect_submodules("lxml")
-    + ["readability", "PIL", "PIL.Image"]
+    + collect_submodules("openpyxl")
+    + ["readability", "PIL", "PIL.Image", "tkinter", "tkinter.ttk",
+       "tkinter.filedialog", "tkinter.messagebox", "news", "gui"]
 )
 datas = collect_data_files("trafilatura")
 
-a = Analysis(
+# ---------- GUI ----------
+gui_analysis = Analysis(
+    ["launcher.py"],
+    pathex=[],
+    binaries=[],
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["pytest"],
+    noarchive=False,
+)
+gui_pyz = PYZ(gui_analysis.pure)
+
+gui_exe = EXE(
+    gui_pyz,
+    gui_analysis.scripts,
+    gui_analysis.binaries,
+    gui_analysis.datas,
+    [],
+    name="newsgrab",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+
+# ---------- CLI ----------
+cli_analysis = Analysis(
     ["news.py"],
     pathex=[],
     binaries=[],
@@ -19,18 +62,18 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "pytest", "flask"],
+    excludes=["pytest", "tkinter", "gui"],
     noarchive=False,
 )
-pyz = PYZ(a.pure)
+cli_pyz = PYZ(cli_analysis.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
+cli_exe = EXE(
+    cli_pyz,
+    cli_analysis.scripts,
+    cli_analysis.binaries,
+    cli_analysis.datas,
     [],
-    name="newsgrab",
+    name="newsgrab-cli",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

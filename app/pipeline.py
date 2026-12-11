@@ -1,0 +1,62 @@
+"""Обработка пакета ссылок: извлечение, сохранение, сводка, index.html."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from . import extractor, saver
+from .extractor import ExtractResult
+from .sources import LinkItem
+
+log = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[int, int, LinkItem], None]
+ResultCallback = Callable[[dict], None]
+
+
+@dataclass
+class BatchResult:
+    out_dir: str
+    summaries: list[dict] = field(default_factory=list)
+    index_path: str = ""
+
+    @property
+    def ok(self) -> int:
+        return sum(1 for s in self.summaries
+                   if not s["error"] and not s["needs_manual_fix"])
+
+    @property
+    def short(self) -> int:
+        return sum(1 for s in self.summaries if not s["error"] and s["needs_manual_fix"])
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for s in self.summaries if s["error"])
+
+
+def process_items(items: list[LinkItem], out_dir: str,
+                  on_progress: ProgressCallback | None = None,
+                  on_result: ResultCallback | None = None) -> BatchResult:
+    """Обрабатывает список ссылок, сохраняет статьи и index.html."""
+    result = BatchResult(out_dir=out_dir)
+    total = len(items)
+
+    for index, item in enumerate(items, 1):
+        if on_progress:
+            on_progress(index, total, item)
+        try:
+            extracted = extractor.extract_article(item.url)
+        except Exception as exc:  # noqa: BLE001 — одна ссылка не роняет пакет
+            extracted = ExtractResult(url=item.url, error=f"Исключение: {exc}")
+
+        summary = saver.save_article(
+            extracted, index, out_dir,
+            section=item.section, title_override=item.title,
+        )
+        result.summaries.append(summary)
+        if on_result:
+            on_result(summary)
+
+    result.index_path = saver.write_index(result.summaries, out_dir)
+    return result

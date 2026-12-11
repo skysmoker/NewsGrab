@@ -74,21 +74,21 @@ def test_safe_name():
 
 def test_save_article_structure(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
-    # не скачиваем картинки в тесте — пустой список
     result = ExtractResult(
         url="https://example.com/news/1", title="Заголовок",
         text="Текст статьи.", text_html="<p>Текст статьи.</p>",
     )
-    summary = saver.save_article(result, 1, str(tmp_path))
+    summary = saver.save_article(result, 1, str(tmp_path), section="Наука")
     folder = summary["folder"]
     assert os.path.basename(folder) == "01_example.com"
+    assert os.path.basename(os.path.dirname(folder)) == "Наука"
     for name in ("text.txt", "text.html", "meta.json"):
         assert os.path.isfile(os.path.join(folder, name))
     assert os.path.isdir(os.path.join(folder, "images"))
 
     import json
     meta = json.load(open(os.path.join(folder, "meta.json"), encoding="utf-8"))
-    assert meta["title"] == "Заголовок"
+    assert meta["source_title"] == "Заголовок"
     assert meta["url"] == "https://example.com/news/1"
     assert open(os.path.join(folder, "text.txt"), encoding="utf-8").read() == "Текст статьи."
 

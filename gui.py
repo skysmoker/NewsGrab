@@ -19,6 +19,7 @@ from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
 
 TITLE = "NewsGrab — сбор новостей"
+VERSION = "1.3"
 PAD = 10
 
 
@@ -34,7 +35,7 @@ class App:
             os.path.abspath(__file__))), "icon.ico")
         if os.path.isfile(icon_path):
             try:
-                self.root.iconbitmap(icon_path)
+                self.root.iconbitmap(default=icon_path)
             except tk.TclError:
                 pass
 
@@ -45,6 +46,7 @@ class App:
 
         # сохранение вставленных ссылок между запусками (№5)
         self.state_file = os.path.join(config.BASE_DIR, ".newsgrab_state.json")
+        self._save_job: str | None = None
 
         self._build_ui()
         self._restore_state()
@@ -81,6 +83,7 @@ class App:
             scroll.pack(side="right", fill="y")
             text.pack(side="left", fill="both", expand=True)
             text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+            self._bind_text_shortcuts(text)
             # перетаскивание файлов в поле (№3)
             self._enable_drop(text, section)
             self.texts[section] = text
@@ -116,6 +119,16 @@ class App:
         self.log.tag_configure("warn", foreground="#8a5b00")
         self.log.tag_configure("error", foreground="#b42318")
         self.log.tag_configure("info", foreground="#4a5263")
+
+        footer = ttk.Frame(self.root, padding=(PAD, 0, PAD, 6))
+        footer.pack(fill="x", side="bottom")
+        ttk.Separator(footer, orient="horizontal").pack(fill="x", pady=(0, 5))
+        ttk.Label(
+            footer,
+            text="© 2026 NewsGrab · skysmoker · MIT License · версия "
+                 f"{VERSION} · github.com/skysmoker/NewsGrab",
+            foreground="#8a93a6", font=("Segoe UI", 8),
+        ).pack(side="left")
 
     def _update_counters(self) -> None:
         total = 0
@@ -162,6 +175,161 @@ class App:
     def _clear(self, section: str) -> None:
         self.texts[section].delete("1.0", "end")
         self._on_text_change()
+
+    # ---------- буфер обмена: вставка, копирование, контекстное меню ----------
+    def _bind_text_shortcuts(self, text: tk.Text) -> None:
+        """Явные горячие клавиши — не полагаемся на встроенные биндинги Tk."""
+        text.bind("<Control-v>", self._paste)
+        text.bind("<Control-V>", self._paste)
+        text.bind("<Shift-Insert>", self._paste)
+        text.bind("<Control-c>", lambda _e: self._copy(text))
+        text.bind("<Control-C>", lambda _e: self._copy(text))
+        text.bind("<Control-x>", lambda e: self._on_text_event(e))
+        text.bind("<Control-X>", lambda e: self._on_text_event(e))
+        text.bind("<Control-a>", lambda e: self._on_text_event(e))
+        text.bind("<Control-A>", lambda e: self._on_text_event(e))
+        text.bind("<Delete>", lambda _e: self._delete_selection(text))
+        text.bind("<BackSpace>", lambda _e: self._delete_selection(text))
+        text.bind("<Button-3>", lambda e, t=text: self._show_menu(e, t))
+        text.bind("<Key>", self._on_text_key, add="+")
+        # реальные клавиатурные события на Windows (есть keycode и state)
+        text.bind("<KeyPress>", self._on_text_event, add="+")
+
+    def _paste(self, event=None) -> str:
+        """Вставляет текст из буфера обмена (Ctrl+V)."""
+        widget = event.widget if event is not None else self.root.focus_get()
+        self._paste_text(widget)
+        return "break"
+
+    def _paste_text(self, widget: tk.Text) -> None:
+        try:
+            data = widget.clipboard_get()
+        except tk.TclError:
+            return
+        try:
+            widget.delete("sel.first", "sel.last")
+        except tk.TclError:
+            pass
+        widget.insert("insert", data)
+        widget.see("insert")
+        self._on_text_change()
+
+    def _copy(self, text: tk.Text) -> str:
+        try:
+            data = text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return "break"
+        self.root.clipboard_clear()
+        self.root.clipboard_append(data)
+        return "break"
+
+    def _cut(self, text: tk.Text) -> str:
+        try:
+            data = text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return "break"
+        self.root.clipboard_clear()
+        self.root.clipboard_append(data)
+        text.delete("sel.first", "sel.last")
+        self._on_text_change()
+        return "break"
+
+    def _select_all(self, text: tk.Text) -> str:
+        text.tag_remove("sel", "1.0", "end")
+        text.tag_add("sel", "1.0", "end-1c")
+        text.mark_set("insert", "end-1c")
+        text.see("insert")
+        return "break"
+
+    def _delete_selection(self, text: tk.Text) -> str:
+        try:
+            text.delete("sel.first", "sel.last")
+            self._on_text_change()
+        except tk.TclError:
+            pass
+        return "break"
+
+    # ---- универсальный обработчик: решает по keysym и state, не по регистру ----
+    def _on_text_key(self, event) -> str | None:
+        """Ctrl/Shift-комбинации над полем ввода ссылок."""
+        ctrl = bool(event.state & 0x0004)
+        shift = bool(event.state & 0x0001)
+        key = (event.keysym or "").lower()
+        widget = event.widget
+
+        if ctrl and key in ("v", "insert"):
+            self._paste_text(widget)
+            return "break"
+        if ctrl and key == "c":
+            return self._copy(widget)
+        if ctrl and key == "x":
+            return self._cut(widget)
+        if ctrl and key == "a":
+            return self._select_all(widget)
+        if shift and key == "insert":
+            self._paste_text(widget)
+            return "break"
+        if key in ("delete", "backspace"):
+            # если есть выделение — удаляем его, иначе обычное поведение
+            try:
+                widget.delete("sel.first", "sel.last")
+                self._on_text_change()
+                return "break"
+            except tk.TclError:
+                return None
+        return None
+
+    def _on_text_event(self, event) -> str | None:
+        """Реальный ключ: определяем действие по keysym или по keycode+Ctrl."""
+        ctrl = bool(event.state & 0x0004)
+        shift = bool(event.state & 0x0001)
+        key = (event.keysym or "").lower()
+        code = getattr(event, "keycode", 0)
+        widget = event.widget
+
+        if ctrl and (key in ("v", "insert") or code == 86):
+            self._paste_text(widget)
+            return "break"
+        if ctrl and (key == "c" or code == 67):
+            return self._copy(widget)
+        if ctrl and (key == "x" or code == 88):
+            return self._cut(widget)
+        if ctrl and (key == "a" or code == 65):
+            return self._select_all(widget)
+        if shift and (key == "insert" or code == 45):
+            self._paste_text(widget)
+            return "break"
+        if key in ("delete", "backspace"):
+            try:
+                widget.delete("sel.first", "sel.last")
+                self._on_text_change()
+                return "break"
+            except tk.TclError:
+                return None
+        return None
+
+    def _show_menu(self, event, text: tk.Text) -> None:
+        """Контекстное меню по правой кнопке."""
+        menu = tk.Menu(self.root, tearoff=0)
+        has_sel = False
+        try:
+            text.get("sel.first", "sel.last")
+            has_sel = True
+        except tk.TclError:
+            pass
+        menu.add_command(label="Вставить", command=lambda: self._paste_text(text))
+        menu.add_command(label="Копировать", state="normal" if has_sel else "disabled",
+                         command=lambda: self._copy(text))
+        menu.add_command(label="Вырезать", state="normal" if has_sel else "disabled",
+                         command=lambda: self._cut(text))
+        menu.add_separator()
+        menu.add_command(label="Выделить всё", command=lambda: self._select_all(text))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+            # не оставляем меню в памяти (иначе накапливаются Tcl-команды)
+            self.root.after(100, menu.destroy)
 
     # ---------- перетаскивание файлов (№3) ----------
     def _enable_drop(self, widget: tk.Text, section: str) -> None:
@@ -211,7 +379,6 @@ class App:
             if text is not None and content:
                 text.insert("1.0", content)
         self._on_text_change()
-
     def _save_state(self) -> None:
         import json
         data = {"tabs": {s: t.get("1.0", "end").rstrip("\n") for s, t in self.texts.items()}}
@@ -227,6 +394,16 @@ class App:
 
     def _on_text_change(self) -> None:
         self._update_counters()
+        self._schedule_save()
+
+    def _schedule_save(self) -> None:
+        """Автосохранение с задержкой, чтобы не писать файл на каждое нажатие."""
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+        self._save_job = self.root.after(700, self._save_state_now)
+
+    def _save_state_now(self) -> None:
+        self._save_job = None
         self._save_state()
 
     # ---------- журнал ----------
@@ -245,15 +422,21 @@ class App:
     # ---------- запуск ----------
     def _collect(self) -> list[LinkItem]:
         items: list[LinkItem] = []
+        from app.sources import URL_RE, parse_line
         for section, text in self.texts.items():
             for line in text.get("1.0", "end").splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-                from app.sources import URL_RE
-                match = URL_RE.search(line)
-                if match:
-                    items.append(LinkItem(url=match.group(0).rstrip(",;"), section=section))
+                # поддерживаем "URL ; раздел" — раздел из строки важнее вкладки
+                item = parse_line(line, default_section=section)
+                if item is not None:
+                    items.append(item)
+                else:
+                    match = URL_RE.search(line)
+                    if match:
+                        items.append(LinkItem(url=match.group(0).rstrip(",;"),
+                                              section=section))
         return items
 
     def _run(self) -> None:

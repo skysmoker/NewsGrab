@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 warnings.filterwarnings("ignore", message=".*doesn't match a supported version.*")
 
-from app import saver
+from app import config, saver
 from app.pipeline import process_items
 from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
@@ -29,12 +29,26 @@ class App:
         self.root.geometry("980x720")
         self.root.minsize(760, 560)
 
+        # иконка окна (в exe берётся из ресурса, в исходниках — из файла)
+        icon_path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(
+            os.path.abspath(__file__))), "icon.ico")
+        if os.path.isfile(icon_path):
+            try:
+                self.root.iconbitmap(icon_path)
+            except tk.TclError:
+                pass
+
         self.texts: dict[str, tk.Text] = {}
         self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.last_out_dir = ""
 
+        # сохранение вставленных ссылок между запусками (№5)
+        self.state_file = os.path.join(config.BASE_DIR, ".newsgrab_state.json")
+
         self._build_ui()
+        self._restore_state()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self._drain_log)
 
     # ---------- интерфейс ----------
@@ -66,7 +80,9 @@ class App:
             text.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right", fill="y")
             text.pack(side="left", fill="both", expand=True)
-            text.bind("<KeyRelease>", lambda _e: self._update_counters())
+            text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+            # перетаскивание файлов в поле (№3)
+            self._enable_drop(text, section)
             self.texts[section] = text
 
         actions = ttk.Frame(self.root, padding=(PAD, 0, PAD, 4))
@@ -78,6 +94,15 @@ class App:
                    command=self._open_output).pack(side="left", padx=(8, 0))
         self.progress = ttk.Progressbar(actions, mode="determinate")
         self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
+
+        options = ttk.Frame(self.root, padding=(PAD, 0, PAD, 4))
+        options.pack(fill="x")
+        self.skip_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options, text="Пропускать уже скачанные ссылки",
+                        variable=self.skip_var).pack(side="left")
+        self.clear_after_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options, text="Очистить вкладки после успешной обработки",
+                        variable=self.clear_after_var).pack(side="left", padx=(18, 0))
 
         log_frame = ttk.LabelFrame(self.root, text="Журнал", padding=6)
         log_frame.pack(fill="both", expand=False, padx=PAD, pady=(0, PAD))
@@ -136,7 +161,73 @@ class App:
 
     def _clear(self, section: str) -> None:
         self.texts[section].delete("1.0", "end")
+        self._on_text_change()
+
+    # ---------- перетаскивание файлов (№3) ----------
+    def _enable_drop(self, widget: tk.Text, section: str) -> None:
+        """Принимает перетащенные .txt/.csv/.xlsx и вставляет ссылки в вкладку."""
+        try:
+            import windnd  # type: ignore[import-not-found]
+        except ImportError:
+            return
+        windnd.hook_dropfiles(
+            widget, func=lambda files, s=section: self._on_drop(files, s))
+
+    def _on_drop(self, files, section: str) -> None:
+        for raw in files:
+            path = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
+            if not os.path.isfile(path):
+                continue
+            self._append_from_file(path, section)
+
+    def _append_from_file(self, path: str, section: str) -> None:
+        try:
+            items = read_links(path, default_section=section)
+        except (OSError, ValueError) as exc:
+            self._log(f"Не удалось прочитать {os.path.basename(path)}: {exc}", "error")
+            return
+        grouped: dict[str, list[LinkItem]] = {}
+        for item in items:
+            grouped.setdefault(item.section or section, []).append(item)
+        for target_section, group in grouped.items():
+            text = self.texts.get(target_section)
+            if text is None:
+                continue
+            existing = text.get("1.0", "end").strip()
+            text.insert("end", ("\n" if existing else "") + "\n".join(i.url for i in group))
+        self._on_text_change()
+        self._log(f"Добавлено из {os.path.basename(path)}: {len(items)} ссылок", "info")
+
+    # ---------- сохранение состояния (№5) ----------
+    def _restore_state(self) -> None:
+        import json
+        try:
+            with open(self.state_file, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return
+        for section, content in (data.get("tabs") or {}).items():
+            text = self.texts.get(section)
+            if text is not None and content:
+                text.insert("1.0", content)
+        self._on_text_change()
+
+    def _save_state(self) -> None:
+        import json
+        data = {"tabs": {s: t.get("1.0", "end").rstrip("\n") for s, t in self.texts.items()}}
+        try:
+            with open(self.state_file, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False)
+        except OSError:
+            pass
+
+    def _on_close(self) -> None:
+        self._save_state()
+        self.root.destroy()
+
+    def _on_text_change(self) -> None:
         self._update_counters()
+        self._save_state()
 
     # ---------- журнал ----------
     def _log(self, message: str, tag: str = "info") -> None:
@@ -180,16 +271,22 @@ class App:
         self._log(f"Папка результата: {out_dir}", "info")
         self._log(f"Начинаю обработку: {len(items)} ссылок", "info")
 
-        self.worker = threading.Thread(target=self._work, args=(items, out_dir), daemon=True)
+        self.worker = threading.Thread(
+            target=self._work,
+            args=(items, out_dir, self.skip_var.get()),
+            daemon=True,
+        )
         self.worker.start()
 
-    def _work(self, items: list[LinkItem], out_dir: str) -> None:
+    def _work(self, items: list[LinkItem], out_dir: str, skip_downloaded: bool) -> None:
         def on_progress(index: int, total: int, item: LinkItem) -> None:
             self._log(f"[{index}/{total}] {item.section} · {item.url}", "info")
             self.root.after(0, lambda: self.progress.configure(value=index - 1))
 
         def on_result(summary: dict) -> None:
-            if summary["error"]:
+            if summary.get("skipped"):
+                self._log("    пропущено (уже скачано ранее)", "info")
+            elif summary["error"]:
                 self._log(f"    ошибка: {summary['error']}", "error")
             elif summary["needs_manual_fix"]:
                 self._log(f"    мало текста ({summary['chars']}), "
@@ -199,7 +296,8 @@ class App:
                           "ok")
 
         try:
-            result = process_items(items, out_dir, on_progress, on_result)
+            result = process_items(items, out_dir, on_progress, on_result,
+                                   skip_downloaded=skip_downloaded)
         except Exception as exc:  # noqa: BLE001
             self._log(f"Сбой обработки: {exc}", "error")
             self.root.after(0, self._finish_error)
@@ -211,16 +309,24 @@ class App:
         self.progress.configure(value=self.progress["maximum"])
         self.run_btn.configure(state="normal")
         self._log("", "info")
+        skipped = len(result.skipped)
         self._log(f"Готово: ок {result.ok}, мало текста {result.short}, "
-                  f"ошибок {result.failed}", "ok")
+                  f"ошибок {result.failed}" + (f", пропущено {skipped}" if skipped else ""),
+                  "ok")
         self._log(f"Сводка: {result.index_path}", "info")
         messagebox.showinfo(
             "Готово",
-            f"Обработано статей: {len(result.summaries)}\n"
-            f"Ок: {result.ok}, мало текста: {result.short}, ошибок: {result.failed}\n\n"
-            f"Сводка: {result.index_path}",
+            f"Скачано статей: {len(result.summaries)}\n"
+            f"Ок: {result.ok}, мало текста: {result.short}, ошибок: {result.failed}\n"
+            + (f"Пропущено (уже были): {skipped}\n" if skipped else "")
+            + f"\nСводка: {result.index_path}",
         )
-        self._update_counters()
+        # №2 — очищаем вкладки только если всё успешно (нет ошибок)
+        if self.clear_after_var.get() and result.failed == 0:
+            for text in self.texts.values():
+                text.delete("1.0", "end")
+            self._log("Вкладки очищены (все ссылки обработаны без ошибок)", "info")
+        self._on_text_change()
 
     def _finish_error(self) -> None:
         self.run_btn.configure(state="normal")

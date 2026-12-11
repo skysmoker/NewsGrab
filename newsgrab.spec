@@ -7,14 +7,16 @@
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
+ICON = "icon.ico"
+
 hiddenimports = (
     collect_submodules("trafilatura")
     + collect_submodules("lxml")
     + collect_submodules("openpyxl")
     + ["readability", "PIL", "PIL.Image", "tkinter", "tkinter.ttk",
-       "tkinter.filedialog", "tkinter.messagebox", "news", "gui"]
+       "tkinter.filedialog", "tkinter.messagebox", "windnd", "news", "gui"]
 )
-datas = collect_data_files("trafilatura")
+datas = collect_data_files("trafilatura") + [(ICON, ".")]
 
 # ---------- GUI ----------
 gui_analysis = Analysis(
@@ -50,6 +52,7 @@ gui_exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=ICON,
 )
 
 # ---------- CLI ----------
@@ -86,4 +89,5 @@ cli_exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=ICON,
 )

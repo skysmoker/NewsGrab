@@ -19,6 +19,10 @@ dist/
 # Результаты работы (скачанные новости)
 output/
 
+# Состояние приложения (локальные)
+.newsgrab_state.json
+.newsgrab_history.json
+
 # Прочее
 *.log
 .DS_Store

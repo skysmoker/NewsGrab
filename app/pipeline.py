@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import extractor, saver
+from . import extractor, history, saver
 from .extractor import ExtractResult
 from .sources import LinkItem
 
@@ -20,6 +20,7 @@ class BatchResult:
     out_dir: str
     summaries: list[dict] = field(default_factory=list)
     index_path: str = ""
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> int:
@@ -37,14 +38,26 @@ class BatchResult:
 
 def process_items(items: list[LinkItem], out_dir: str,
                   on_progress: ProgressCallback | None = None,
-                  on_result: ResultCallback | None = None) -> BatchResult:
-    """Обрабатывает список ссылок, сохраняет статьи и index.html."""
+                  on_result: ResultCallback | None = None,
+                  skip_downloaded: bool = False) -> BatchResult:
+    """Обрабатывает список ссылок, сохраняет статьи и index.html.
+
+    skip_downloaded=True — пропускать ссылки, которые уже успешно скачаны ранее.
+    """
     result = BatchResult(out_dir=out_dir)
     total = len(items)
 
     for index, item in enumerate(items, 1):
         if on_progress:
             on_progress(index, total, item)
+
+        if skip_downloaded and history.already_downloaded(item.url):
+            result.skipped.append(item.url)
+            if on_result:
+                on_result({"url": item.url, "section": item.section or "",
+                           "skipped": True})
+            continue
+
         try:
             extracted = extractor.extract_article(item.url)
         except Exception as exc:  # noqa: BLE001 — одна ссылка не роняет пакет
@@ -54,7 +67,13 @@ def process_items(items: list[LinkItem], out_dir: str,
             extracted, index, out_dir,
             section=item.section, title_override=item.title,
         )
+        summary["skipped"] = False
         result.summaries.append(summary)
+
+        # запоминаем только успешные (без ошибок) — чтобы не пропустить при повторе
+        if not extracted.error:
+            history.remember(item.url, summary["folder"])
+
         if on_result:
             on_result(summary)
 

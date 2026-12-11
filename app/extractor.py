@@ -305,7 +305,16 @@ def extract_article(url: str) -> ExtractResult:
     try:
         raw_html = fetch_html(url)
     except requests.RequestException as exc:
-        result.error = f"Сайт недоступен: {exc.__class__.__name__}"
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (403, 401):
+            result.error = ("Сайт блокирует автоматические запросы (403). "
+                            "Откройте статью в браузере и сохраните вручную.")
+        elif status == 404:
+            result.error = "Страница не найдена (404)"
+        elif status and status >= 500:
+            result.error = f"Сайт временно недоступен (ошибка {status})"
+        else:
+            result.error = f"Сайт недоступен: {exc.__class__.__name__}"
         return result
 
     doc = lhtml.fromstring(raw_html)

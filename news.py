@@ -53,6 +53,8 @@ def main() -> int:
     parser.add_argument("inputs", nargs="+", help="ссылки или файлы .txt/.csv/.xlsx")
     parser.add_argument("--section", "-s", help="раздел по умолчанию для всех ссылок")
     parser.add_argument("--out", "-o", help="папка вывода (по умолчанию output/<дата>)")
+    parser.add_argument("--no-skip", action="store_true",
+                        help="скачивать заново даже уже скачанные ссылки")
     parser.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
     args = parser.parse_args()
 
@@ -82,16 +84,20 @@ def main() -> int:
         print(f"[{index}/{total}] {item.url}")
 
     def on_result(summary: dict) -> None:
-        if summary["error"]:
+        if summary.get("skipped"):
+            print("    пропущено (уже скачано ранее)")
+        elif summary["error"]:
             print(f"    ОШИБКА: {summary['error']}")
         elif summary["needs_manual_fix"]:
             print(f"    мало текста ({summary['chars']} симв., нужно >={MIN_GOOD_TEXT}),"
                   f" картинок: {summary['images']}")
         else:
             print(f"    ок ({summary['chars']} симв.), картинок: {summary['images']}")
-        print(f"    -> {summary['relative']}")
+        if not summary.get("skipped"):
+            print(f"    -> {summary['relative']}")
 
-    result = process_items(items, out_dir, on_progress, on_result)
+    result = process_items(items, out_dir, on_progress, on_result,
+                           skip_downloaded=not args.no_skip)
 
     print(f"\nИтого: ок {result.ok}, мало текста {result.short}, ошибок {result.failed}.")
     print(f"Сводка: {result.index_path}")

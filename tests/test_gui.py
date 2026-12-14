@@ -52,7 +52,7 @@ CTRL, SHIFT = 0x0004, 0x0001
 
 def test_tabs_created(app):
     assert list(app.texts.keys()) == gui.SECTIONS
-    assert len(app.notebook.tabs()) == 4
+    assert len(app.tab_strip._items) == 4
 
 
 def test_copyright_in_footer(app):

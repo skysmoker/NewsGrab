@@ -1,24 +1,26 @@
-﻿"""РњСЏРіРєР°СЏ С‚РµРјР° NewsGrab: СЃРєСЂСѓРіР»С‘РЅРЅС‹Рµ РєРЅРѕРїРєРё, РєР°СЂС‚РѕС‡РєРё Рё РїРѕР»СЏ.
+﻿"""Мягкая тема NewsGrab: скруглённые кнопки, карточки и поля.
 
-Tk СЂРёСЃСѓРµС‚ С‚РѕР»СЊРєРѕ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅС‹Рµ СЂР°РјРєРё, РїРѕСЌС‚РѕРјСѓ РєРЅРѕРїРєРё Рё РєР°СЂС‚РѕС‡РєРё СЂРёСЃСѓСЋС‚СЃСЏ
-РЅР° `tk.Canvas` СЃРѕ СЃРєСЂСѓРіР»С‘РЅРЅС‹РјРё СѓРіР»Р°РјРё. РЈ РєРЅРѕРїРѕРє СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ РїСЂРёРІС‹С‡РЅС‹Р№
-API ttk-РєРЅРѕРїРєРё: `configure(text=вЂ¦, state=вЂ¦)`, `invoke()`.
+Tk рисует только прямоугольные рамки, поэтому кнопки и карточки рисуются
+на `tk.Canvas` со скруглёнными углами. У кнопок сохраняется привычный
+API ttk-кнопки: `configure(text=…, state=…)`, `invoke()`.
 """
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font  # noqa: F401 вЂ” СЂРµРіРёСЃС‚СЂРёСЂСѓРµС‚ tk.font
+import tkinter.font  # noqa: F401 — регистрирует tk.font
 from tkinter import ttk
 
-# ---------- РїР°Р»РёС‚СЂР° ----------
+# ---------- палитра ----------
 BG = "#f4f6fa"
 CARD = "#ffffff"
 BORDER = "#dbe1ea"
+BORDER_SOFT = "#e4e9f1"
 TEXT = "#111827"
 MUTED = "#5b6472"
 ACCENT = "#2563eb"
 ACCENT_HOVER = "#1d4ed8"
 ACCENT_PRESSED = "#1e40af"
+ACCENT_SOFT = "#e8efff"
 DANGER = "#b42318"
 DANGER_HOVER = "#fdecea"
 OK = "#146c43"
@@ -32,13 +34,14 @@ FONT_LOG = ("Consolas", 10)
 FONT_FOOTER = ("Segoe UI", 10)
 FONT_TAB = ("Segoe UI", 11, "bold")
 
-RADIUS = 14          # СЂР°РґРёСѓСЃ СЃРєСЂСѓРіР»РµРЅРёСЏ РєРЅРѕРїРѕРє Рё РїРѕР»РµР№
-RADIUS_SMALL = 10    # СЃС‡С‘С‚С‡РёРєРё, РІРєР»Р°РґРєРё
+RADIUS = 14          # радиус скругления кнопок и полей
+RADIUS_SMALL = 10    # счётчики, вкладки
+TAB_HEIGHT = 34      # высота вкладок — одинаковая у всех
 
 
 def round_rect(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int,
                radius: int, **kwargs) -> int:
-    """Р РёСЃСѓРµС‚ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРє СЃРѕ СЃРєСЂСѓРіР»С‘РЅРЅС‹РјРё СѓРіР»Р°РјРё Рё РІРѕР·РІСЂР°С‰Р°РµС‚ РµРіРѕ id."""
+    """Рисует прямоугольник со скруглёнными углами и возвращает его id."""
     radius = max(0, min(radius, (x2 - x1) // 2, (y2 - y1) // 2))
     points = [
         x1 + radius, y1, x2 - radius, y1, x2, y1,
@@ -50,9 +53,9 @@ def round_rect(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int,
 
 
 class RoundButton(tk.Canvas):
-    """РљРЅРѕРїРєР° СЃРѕ СЃРєСЂСѓРіР»С‘РЅРЅС‹РјРё СѓРіР»Р°РјРё.
+    """Кнопка со скруглёнными углами.
 
-    Р’РёРґС‹: `accent` (РіР»Р°РІРЅР°СЏ), `normal` (РѕР±С‹С‡РЅР°СЏ), `danger` (СѓРґР°Р»СЏСЋС‰Р°СЏ).
+    Виды: `accent` (главная), `normal` (обычная), `danger` (удаляющая).
     """
 
     PADDING_X = 18
@@ -77,7 +80,6 @@ class RoundButton(tk.Canvas):
         }[kind]
         self._fill, self._fg, self._hover_fill, self._press_fill, self._border = palette
 
-        self._font_obj = tk.font.Font(font=font) if hasattr(tk, "font") else None
         width = self._text_width(text) + self.PADDING_X * 2
         height = self._font_height() + self.PADDING_Y * 2
         super().__init__(parent, width=width, height=height, bg=bg,
@@ -92,7 +94,7 @@ class RoundButton(tk.Canvas):
         self.bind("<Key-space>", lambda _e: self.invoke())
         self.bind("<Return>", lambda _e: self.invoke())
 
-    # ---------- РѕС‚СЂРёСЃРѕРІРєР° ----------
+    # ---------- отрисовка ----------
     def _text_width(self, text: str) -> int:
         try:
             return tk.font.Font(font=self._font).measure(text)
@@ -130,7 +132,7 @@ class RoundButton(tk.Canvas):
                          font=self._font)
         self.configure(cursor="hand2" if not disabled else "arrow")
 
-    # ---------- СЃРѕР±С‹С‚РёСЏ ----------
+    # ---------- события ----------
     def _on_enter(self, _event=None) -> None:
         self._hover = True
         self._draw()
@@ -158,7 +160,7 @@ class RoundButton(tk.Canvas):
             if inside:
                 self.invoke()
 
-    # ---------- СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚СЊ СЃ ttk.Button ----------
+    # ---------- совместимость с ttk.Button ----------
     def invoke(self) -> None:
         if self._state == "normal" and self._command is not None:
             self._command()
@@ -171,7 +173,7 @@ class RoundButton(tk.Canvas):
             self._command = command
         if text is not None:
             self._text = text
-            self.configure(width=self._text_width(text) + self.PADDING_X * 2)
+            super().configure(width=self._text_width(text) + self.PADDING_X * 2)
         if state is not None:
             self._state = state
         if text is not None or state is not None:
@@ -193,42 +195,151 @@ class RoundButton(tk.Canvas):
 
 
 class RoundFrame(tk.Canvas):
-    """РљР°СЂС‚РѕС‡РєР° СЃ Р·Р°РєСЂСѓРіР»С‘РЅРЅС‹РјРё СѓРіР»Р°РјРё, РІРЅСѓС‚СЂРё РєРѕС‚РѕСЂРѕР№ РјРѕР¶РЅРѕ СЂР°Р·РјРµС‰Р°С‚СЊ РІРёРґР¶РµС‚С‹."""
+    """Карточка со скруглёнными углами, внутри которой размещаются виджеты.
+
+    Внутренние виджеты должны быть без собственной рамки (relief flat,
+    highlightthickness=0), иначе их прямоугольник закрывает скругления.
+    """
 
     def __init__(self, parent, radius: int = 12, fill: str = CARD,
-                 border: str = BORDER, padding: int = 10, **kwargs) -> None:
+                 border: str = BORDER_SOFT, padding: int = 12, **kwargs) -> None:
         super().__init__(parent, bg=BG, highlightthickness=0, bd=0, **kwargs)
         self._radius = radius
         self._fill = fill
         self._border = border
         self._padding = padding
-        self.body = tk.Frame(self, bg=fill)
-        # РґРѕС‡РµСЂРЅРёРµ РІРёРґР¶РµС‚С‹ РЅРµ РѕР±СЂРµР·Р°СЋС‚СЃСЏ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРєРѕРј РєР°РЅРІС‹ вЂ”
-        # РёРЅР°С‡Рµ СЃРєСЂСѓРіР»С‘РЅРЅС‹Рµ СѓРіР»С‹ В«СЃСЂРµР·Р°СЋС‚СЃСЏВ» РёС… С„РѕСЂРјРѕР№
-        self.configure(bd=0, highlightthickness=0)
-        try:
-            self.tk.call("tk", "scaling")  # РїСЂРѕРіСЂРµРІ Tcl
-        except tk.TclError:
-            pass
-        self.body.configure(bd=0, highlightthickness=0)
+        self.body = tk.Frame(self, bg=fill, bd=0, highlightthickness=0)
         self.bind("<Configure>", self._on_configure)
 
     def _on_configure(self, event=None) -> None:
         width = self.winfo_width()
         height = self.winfo_height()
-        if width < 4 or height < 4:
+        if width < 8 or height < 8:
             return
         self.delete("card")
-        round_rect(self, 2, 2, width - 2, height - 2, self._radius,
-                   fill=self._fill, outline=self._border, width=2, tags="card")
+        round_rect(self, 1, 1, width - 1, height - 1, self._radius,
+                   fill=self._fill, outline=self._border, width=1, tags="card")
         self.tag_lower("card")
-        self.body.place(x=self._padding + 6, y=self._padding + 4,
-                        width=max(1, width - 2 * self._padding - 12),
-                        height=max(1, height - 2 * self._padding - 8))
+        # тело карточки отступает от края на радиус, чтобы углы были видны
+        inset = max(self._padding, self._radius // 2 + 4)
+        self.body.place(x=inset, y=self._padding,
+                        width=max(1, width - inset - self._padding),
+                        height=max(1, height - 2 * self._padding))
+
+
+class TabStrip(tk.Canvas):
+    """Ряд вкладок-разделов, нарисованных плашками со скруглением.
+
+    В отличие от `ttk.Notebook`, активная вкладка не «провисает»:
+    у всех плашек одинаковая высота, выбранная выделяется светлой
+    заливкой и тонкой рамкой.
+    """
+
+    RADIUS = 9
+    GAP = 6
+    PAD_X = 18
+    PAD_Y = 7
+
+    def __init__(self, parent, command=None, **kwargs) -> None:
+        super().__init__(parent, bg=BG, highlightthickness=0, bd=0,
+                         height=TAB_HEIGHT + 8, **kwargs)
+        self._items: list[str] = []
+        self._selected: str | None = None
+        self._hover: str | None = None
+        self._command = command
+        self._boxes: list[tuple[str, int, int, int, int]] = []
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
+
+    # ---------- данные ----------
+    def set_items(self, items: list[str], selected: str | None = None) -> None:
+        self._items = list(items)
+        if selected in self._items:
+            self._selected = selected
+        elif self._selected not in self._items:
+            self._selected = self._items[0] if self._items else None
+        self._redraw()
+
+    def select(self, item: str) -> None:
+        """Выбирает вкладку. Принимает имя с счётчиком или без него."""
+        if item in self._items:
+            self._selected = item
+            self._redraw()
+            return
+        for name in self._items:
+            if name == item or name.startswith(item + " ("):
+                self._selected = name
+                self._redraw()
+                return
+
+    def selection(self) -> str | None:
+        """Имя выбранного раздела без счётчика ссылок в скобках."""
+        if self._selected is None:
+            return None
+        name = self._selected
+        if name.endswith(")") and " (" in name:
+            name = name.rsplit(" (", 1)[0]
+        return name
+
+    # ---------- отрисовка ----------
+    def _redraw(self) -> None:
+        self.delete("all")
+        self._boxes = []
+        x = 2
+        font = tk.font.Font(font=FONT_TAB)
+        top = 4
+        bottom = TAB_HEIGHT
+        for name in self._items:
+            width = font.measure(name) + self.PAD_X * 2
+            box = (x, top, x + width, bottom)
+            selected = name == self._selected
+            hover = name == self._hover and not selected
+            if selected:
+                fill, border, color = CARD, "#c7d3ea", ACCENT
+            elif hover:
+                fill, border, color = "#eef2f9", "#dde4ef", TEXT
+            else:
+                fill, border, color = "#e9eef6", "#e9eef6", MUTED
+            round_rect(self, x, top, x + width, bottom, self.RADIUS,
+                       fill=fill, outline=border, width=1)
+            self.create_text(x + width // 2, (top + bottom) // 2, text=name,
+                             fill=color, font=FONT_TAB)
+            self._boxes.append((name, *box))
+            x += width + self.GAP
+        self.configure(height=bottom + 4, scrollregion=(0, 0, x, bottom + 4))
+
+    def _hit(self, event) -> str | None:
+        for name, x1, y1, x2, y2 in self._boxes:
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                return name
+        return None
+
+    def _on_click(self, event) -> None:
+        name = self._hit(event)
+        if name is None or name == self._selected:
+            return
+        self._selected = name
+        self._redraw()
+        if self._command is not None:
+            self._command(name)
+
+    def _on_motion(self, event) -> None:
+        name = self._hit(event)
+        if name != self._hover:
+            self._hover = name
+            self._redraw()
+        self.configure(cursor="hand2" if name else "arrow")
+
+    def _on_leave(self, _event=None) -> None:
+        if self._hover is not None:
+            self._hover = None
+            self._redraw()
 
 
 def install_styles(root: tk.Tk) -> ttk.Style:
-    """РќР°СЃС‚СЂР°РёРІР°РµС‚ ttk: СЃРєСЂСѓРіР»С‘РЅРЅС‹Рµ РІРєР»Р°РґРєРё, РїРѕР»СЏ, РїРѕР»РѕСЃС‹ РїСЂРѕРєСЂСѓС‚РєРё, РіР°Р»РѕС‡РєРё."""
+    """Настраивает ttk: поля, полосы прокрутки, галочки."""
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
@@ -244,27 +355,7 @@ def install_styles(root: tk.Tk) -> ttk.Style:
                     font=FONT_SMALL)
     style.configure("Title.TLabel", background=BG, foreground=TEXT, font=FONT_TITLE)
 
-    # РІРєР»Р°РґРєРё: РјСЏРіРєРёРµ РїР»Р°С€РєРё; Р°РєС‚РёРІРЅР°СЏ вЂ” СЃРІРµС‚Р»Р°СЏ, Р±РµР· С‚С‘РјРЅРѕР№ СЂР°РјРєРё
-    style.configure("TNotebook", background=BG, borderwidth=0,
-                    tabmargins=(2, 6, 2, 0))
-    style.configure("TNotebook.Tab", font=FONT_TAB, padding=(18, 8),
-                    background="#e8edf5", foreground=MUTED, borderwidth=0,
-                    relief="flat", lightcolor="#e8edf5", bordercolor="#e8edf5",
-                    darkcolor="#e8edf5")
-    style.map("TNotebook.Tab",
-              background=[("selected", "#ffffff"), ("active", "#eef2f9")],
-              foreground=[("selected", TEXT), ("active", TEXT)],
-              lightcolor=[("selected", "#ffffff")],
-              bordercolor=[("selected", "#dbe1ea")],
-              darkcolor=[("selected", "#dbe1ea")])
-
-    # РєР°СЂС‚РѕС‡РєРё-СЂР°Р·РґРµР»С‹ СЃ РјСЏРіРєРѕР№ СЂР°РјРєРѕР№
-    style.configure("Card.TLabelframe", background=BG, borderwidth=1,
-                    relief="solid", bordercolor=BORDER, padding=10)
-    style.configure("Card.TLabelframe.Label", background=BG, foreground=MUTED,
-                    font=("Segoe UI", 10, "bold"))
-
-    # РіР°Р»РѕС‡РєРё: РєРІР°РґСЂР°С‚РёРє СЃРѕ СЃРєСЂСѓРіР»С‘РЅРЅС‹Рј РІРёРґРѕРј (РјСЏРіРєР°СЏ Р·Р°Р»РёРІРєР° РІС‹Р±СЂР°РЅРЅРѕРіРѕ)
+    # вкладки рисует TabStrip — стандартный Notebook не используется
     style.configure("TCheckbutton", background=BG, foreground=TEXT, font=FONT_UI,
                     padding=(4, 5), indicatorcolor=CARD,
                     indicatorrelief="flat", indicatormargin=(0, 0, 8, 0))
@@ -276,10 +367,9 @@ def install_styles(root: tk.Tk) -> ttk.Style:
                     borderwidth=0, thickness=10)
     style.configure("TSeparator", background=BORDER)
 
-    # РїРѕР»СЏ РІРІРѕРґР° Рё РїСЂРѕРєСЂСѓС‚РєР° вЂ” Р±РµР· СЂРµР·РєРёС… СЂР°РјРѕРє
+    # поля ввода и прокрутка — без резких рамок
     style.configure("TScrollbar", background="#c9d1de", troughcolor=BG,
                     borderwidth=0, arrowsize=14, gripcount=0)
     style.map("TScrollbar", background=[("active", "#aab4c5")])
     style.configure("Vertical.TScrollbar", background="#c9d1de", troughcolor=BG)
     return style
-

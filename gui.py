@@ -138,11 +138,19 @@ class App:
         RoundButton(head, text="Добавить вкладку",
                    command=self._add_tab_dialog).pack(side="right", padx=(0, 8))
 
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=PAD, pady=(0, 8))
+        self.tab_strip = ui_theme.TabStrip(self.root, command=self._on_tab_clicked)
+        self.tab_strip.pack(fill="x", padx=PAD, pady=(0, 6))
+
+        # контейнер, в котором показывается поле активного раздела
+        self.tab_area = ttk.Frame(self.root)
+        self.tab_area.pack(fill="both", expand=True, padx=PAD, pady=(0, 8))
 
         for section in sections.all_sections():
             self._add_tab(section)
+
+        first = next(iter(self.texts), None)
+        if first:
+            self._select_tab(first)
 
         self._build_actions()
         self._update_counters()
@@ -205,8 +213,7 @@ class App:
 
     def _add_tab(self, section: str) -> ttk.Frame:
         """Создаёт вкладку-раздел с полем ссылок и счётчиком."""
-        frame = ttk.Frame(self.notebook, padding=(4, 10, 4, 4))
-        self.notebook.add(frame, text=f"  {section}  ")
+        frame = ttk.Frame(self.tab_area)
 
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, 8))
@@ -218,12 +225,13 @@ class App:
         counter.pack(side="right")
 
         # поле ссылок — карточка со скруглёнными углами
-        card = RoundFrame(frame, radius=10, padding=6)
+        card = RoundFrame(frame, radius=12, padding=10)
         card.pack(fill="both", expand=True)
         inner = card.body
         text = tk.Text(inner, wrap="none", undo=True, font=FONT_TEXT,
                        height=4, background=CARD, foreground=TEXT, relief="flat",
-                       borderwidth=0, padx=8, pady=6, insertwidth=2)
+                       borderwidth=0, highlightthickness=0, padx=8, pady=6,
+                       insertwidth=2)
         scroll = ttk.Scrollbar(inner, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -236,13 +244,30 @@ class App:
         self.counters[section] = counter
         return frame
 
+    # ---------- переключение вкладок ----------
+    def _select_tab(self, section: str) -> None:
+        """Показывает поле выбранного раздела."""
+        for name, frame in self.frames.items():
+            if name == section:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        self.tab_strip.select(section)
+        self._update_remove_button()
+
+    def _on_tab_clicked(self, section: str) -> None:
+        self._select_tab(section)
+
     def _remove_tab(self, section: str) -> None:
         frame = self.frames.pop(section, None)
         self.texts.pop(section, None)
         self.counters.pop(section, None)
         if frame is not None:
-            self.notebook.forget(frame)
             frame.destroy()
+        remaining = list(self.texts.keys())
+        self.tab_strip.set_items(remaining)
+        if remaining:
+            self._select_tab(self.tab_strip.selection() or remaining[0])
 
     def _link_label(self, parent, text: str, url: str | None, color: str,
                     underline: bool = False) -> None:
@@ -266,12 +291,7 @@ class App:
 
     # ---------- вкладки-разделы ----------
     def _current_section(self) -> str | None:
-        try:
-            index = self.notebook.index(self.notebook.select())
-        except tk.TclError:
-            return None
-        names = list(self.texts.keys())
-        return names[index] if 0 <= index < len(names) else None
+        return self.tab_strip.selection()
 
     def _add_tab_dialog(self) -> None:
         """Спрашивает название и создаёт новую вкладку-раздел.
@@ -361,14 +381,15 @@ class App:
         if existing:
             if existing in self.texts:
                 # раздел уже есть — просто переходим на его вкладку
-                self.notebook.select(self.frames[existing])
+                self._select_tab(existing)
                 self._log(f"Раздел «{existing}» уже существует", "info")
                 return existing
             cleaned = existing
         else:
             cleaned = sections.add_custom(cleaned)
         self._add_tab(cleaned)
-        self.notebook.select(self.frames[cleaned])
+        self.tab_strip.set_items(list(self.texts.keys()), cleaned)
+        self._select_tab(cleaned)
         self._update_counters()
         self._log(f"Добавлена вкладка «{cleaned}»", "info")
         return cleaned
@@ -406,20 +427,17 @@ class App:
 
     def _update_counters(self) -> None:
         total = 0
-        tabs = list(self.notebook.tabs())
+        labels: list[str] = []
         for section, text in self.texts.items():
             count = sum(1 for line in text.get("1.0", "end").splitlines()
                         if line.strip() and not line.strip().startswith("#"))
             total += count
             suffix = f" ({count})" if count else ""
-            try:
-                index = list(self.texts.keys()).index(section)
-                self.notebook.tab(tabs[index], text=f"  {section}{suffix}  ")
-            except (IndexError, tk.TclError):
-                pass
+            labels.append(f"{section}{suffix}")
             counter = self.counters.get(section)
             if counter is not None:
                 counter.configure(text=f"Ссылок: {count}" if count else "Ссылок нет")
+        self.tab_strip.set_items(labels)
         self.run_btn.configure(
             text=f"Обработать все вкладки ({total})" if total
             else "Обработать все вкладки")

@@ -159,10 +159,34 @@ def test_default_tabs_are_standard(app):
 def test_add_and_remove_tab(app):
     app.add_tab("Спорт")
     assert "Спорт" in app.texts
-    assert app.notebook.tab(app.frames["Спорт"], "text").strip() == "Спорт"
+    assert any(item.startswith("Спорт") for item in app.tab_strip._items)
+    assert app._current_section() == "Спорт"
     assert app.remove_tab("Спорт") is True
     assert "Спорт" not in app.texts
     assert "Спорт" not in sections.all_sections()
+    assert not any(item.startswith("Спорт") for item in app.tab_strip._items)
+
+
+def test_tab_switch_shows_one_pane(app):
+    app._select_tab("Наука")
+    app.root.update()
+    assert app._current_section() == "Наука"
+    assert app.texts["Наука"].winfo_ismapped()
+    assert not app.texts["Аналитика"].winfo_ismapped()
+    app._select_tab("Аналитика")
+    app.root.update()
+    assert app._current_section() == "Аналитика"
+    assert app.texts["Аналитика"].winfo_ismapped()
+
+
+def test_tab_switch_ignores_counter(app):
+    """Счётчик ссылок не мешает выбору вкладки."""
+    app.texts["Аналитика"].insert("1.0", "https://a.ru/1")
+    app._update_counters()
+    app._select_tab("Аналитика")
+    assert app._current_section() == "Аналитика"
+    app.texts["Аналитика"].delete("1.0", "end")
+    app._update_counters()
 
 
 def test_standard_tab_cannot_be_removed(app):

@@ -13,10 +13,15 @@ hiddenimports = (
     collect_submodules("trafilatura")
     + collect_submodules("lxml")
     + collect_submodules("openpyxl")
+    + collect_submodules("pymorphy3")
+    + collect_submodules("pymorphy3_dicts_ru")
+    + collect_submodules("dawg_python")
     + ["readability", "PIL", "PIL.Image", "tkinter", "tkinter.ttk",
        "tkinter.filedialog", "tkinter.messagebox", "windnd", "news", "gui"]
 )
-datas = collect_data_files("trafilatura") + [(ICON, ".")]
+datas = (collect_data_files("trafilatura")
+         + collect_data_files("pymorphy3_dicts_ru")
+         + [(ICON, ".")])
 
 # ---------- GUI ----------
 gui_analysis = Analysis(

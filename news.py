@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import warnings
 from datetime import datetime
@@ -55,6 +56,8 @@ def main() -> int:
     parser.add_argument("--out", "-o", help="папка вывода (по умолчанию output/<дата>)")
     parser.add_argument("--no-skip", action="store_true",
                         help="скачивать заново даже уже скачанные ссылки")
+    parser.add_argument("--no-merge", action="store_true",
+                        help="не объединять статьи разделов в единый документ")
     parser.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
     args = parser.parse_args()
 
@@ -97,9 +100,13 @@ def main() -> int:
             print(f"    -> {summary['relative']}")
 
     result = process_items(items, out_dir, on_progress, on_result,
-                           skip_downloaded=not args.no_skip)
+                           skip_downloaded=not args.no_skip,
+                           merge_sections=not args.no_merge)
 
     print(f"\nИтого: ок {result.ok}, мало текста {result.short}, ошибок {result.failed}.")
+    for item in result.merged:
+        print(f"Объединено — {item['section']}: {item['count']} статей -> "
+              f"{os.path.relpath(item['html'], out_dir)}")
     print(f"Сводка: {result.index_path}")
     return 0 if result.failed == 0 else 1
 

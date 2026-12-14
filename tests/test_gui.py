@@ -59,13 +59,59 @@ def test_copyright_in_footer(app):
     texts = []
 
     def walk(widget):
-        if isinstance(widget, tk.ttk.Label):
+        if isinstance(widget, tk.ttk.Label) or isinstance(widget, tk.Label):
             texts.append(str(widget.cget("text")))
         for child in widget.winfo_children():
             walk(child)
 
     walk(app.root)
-    assert any("©" in t and "skysmoker" in t and "MIT" in t for t in texts)
+    joined = "".join(texts)
+    assert "©" in joined and "MIT" in joined
+
+
+def test_footer_links(app):
+    app.root.geometry("980x700")
+    app.root.deiconify()
+    app.root.update()
+    urls = {url for _, url, _ in app.links}
+    assert "https://github.com/skysmoker/" in urls
+    assert "https://t.me/WeForget" in urls
+
+    # открытие ссылки вызывает браузер с правильным адресом
+    opened = []
+    monkey = gui.webbrowser.open
+    gui.webbrowser.open = lambda u: opened.append(u) or True
+    try:
+        for _, url, label in app.links:
+            label.event_generate("<Button-1>")
+        app.root.update()
+    finally:
+        gui.webbrowser.open = monkey
+    assert opened == ["https://github.com/skysmoker/", "https://t.me/WeForget"]
+
+
+def test_footer_visible_within_window(app):
+    app.root.geometry("980x700")
+    app.root.deiconify()
+    app.root.update()
+    for _, _, label in app.links:
+        assert label.winfo_ismapped()
+        bottom = label.winfo_rooty() - app.root.winfo_rooty() + label.winfo_height()
+        assert bottom <= app.root.winfo_height()
+
+
+def test_window_fits_small_screen(monkeypatch, root):
+    gui._screen_height = lambda: 768
+    try:
+        for child in root.winfo_children():
+            child.destroy()
+        a = gui.App(root)
+        root.update_idletasks()
+        h = int(root.geometry().split("x")[1].split("+")[0])
+        assert h <= 768 - 40
+    finally:
+        gui._screen_height = lambda: 1080
+
 
 
 def test_paste_ctrl_v(app):
@@ -156,6 +202,56 @@ def test_collect_respects_line_section(app):
     assert len(items) == 2
     assert items[0].section == "Наука"
     assert items[1].section == "Аналитика"
+
+
+def test_clear_archive_asks_and_deletes(app, monkeypatch, tmp_path):
+    """«Очистить архив» удаляет статьи только после подтверждения."""
+    from app import config, saver
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
+    article = tmp_path / "output" / "2026-12-14" / "Аналитика" / "01_a.ru"
+    article.mkdir(parents=True)
+    (article / "text.txt").write_text("Текст", encoding="utf-8")
+
+    asked = {}
+    def askyesno(title, message, **kwargs):
+        asked["message"] = message
+        asked["default"] = kwargs.get("default")
+        return True
+    monkeypatch.setattr(gui.messagebox, "askyesno", askyesno)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: None)
+
+    app._clear_archive()
+    assert "статей" in asked["message"]
+    assert asked["default"] == "no"  # защита от случайного Enter
+    assert not os.path.exists(str(tmp_path / "output"))
+    assert saver.archive_summary(str(tmp_path / "output"))["articles"] == 0
+
+
+def test_clear_archive_cancel_keeps_files(app, monkeypatch, tmp_path):
+    """Отказ в диалоге — архив остаётся на месте."""
+    from app import config
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
+    article = tmp_path / "output" / "2026-12-14" / "Наука" / "01_b.ru"
+    article.mkdir(parents=True)
+    (article / "text.txt").write_text("Текст", encoding="utf-8")
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: False)
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: shown.append(a))
+
+    app._clear_archive()
+    assert (article / "text.txt").is_file()
+    assert not shown  # ничего не сообщаем об успехе
+
+
+def test_clear_archive_empty(app, monkeypatch, tmp_path):
+    """Пустой архив: диалог подтверждения не показывается."""
+    from app import config
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
+    monkeypatch.setattr(gui.messagebox, "askyesno",
+                        lambda *a, **k: pytest.fail("не должен спрашивать"))
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: None)
+    app._clear_archive()
 
 
 def test_state_file_in_temp(monkeypatch, tmp_path, root):

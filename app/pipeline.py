@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import extractor, history, saver
+from . import extractor, history, merger, saver
 from .extractor import ExtractResult
 from .sources import LinkItem
 
@@ -21,6 +21,7 @@ class BatchResult:
     summaries: list[dict] = field(default_factory=list)
     index_path: str = ""
     skipped: list[str] = field(default_factory=list)
+    merged: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> int:
@@ -39,13 +40,16 @@ class BatchResult:
 def process_items(items: list[LinkItem], out_dir: str,
                   on_progress: ProgressCallback | None = None,
                   on_result: ResultCallback | None = None,
-                  skip_downloaded: bool = False) -> BatchResult:
+                  skip_downloaded: bool = False,
+                  merge_sections: bool = True) -> BatchResult:
     """Обрабатывает список ссылок, сохраняет статьи и index.html.
 
     skip_downloaded=True — пропускать ссылки, которые уже успешно скачаны ранее.
+    merge_sections=True — пересобрать объединённые документы разделов.
     """
     result = BatchResult(out_dir=out_dir)
     total = len(items)
+    touched_sections: set[str] = set()
 
     for index, item in enumerate(items, 1):
         if on_progress:
@@ -69,6 +73,7 @@ def process_items(items: list[LinkItem], out_dir: str,
         )
         summary["skipped"] = False
         result.summaries.append(summary)
+        touched_sections.add(summary["section"])
 
         # запоминаем только успешные (без ошибок) — чтобы не пропустить при повторе
         if not extracted.error:
@@ -77,5 +82,15 @@ def process_items(items: list[LinkItem], out_dir: str,
         if on_result:
             on_result(summary)
 
+    if merge_sections and touched_sections:
+        try:
+            result.merged = merger.merge_all(out_dir, sorted(touched_sections))
+        except Exception as exc:  # noqa: BLE001 — объединение не должно ронять пакет
+            log.warning("не удалось объединить разделы: %s", exc)
+
     result.index_path = saver.write_index(result.summaries, out_dir)
+
+    if merge_sections and result.merged:
+        # index.html должен ссылаться на уже созданные объединённые документы
+        result.index_path = saver.write_index(result.summaries, out_dir)
     return result

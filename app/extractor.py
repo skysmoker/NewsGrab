@@ -80,6 +80,7 @@ class ExtractResult:
     title: str = ""
     text: str = ""
     text_html: str = ""
+    raw_html: str = ""       # исходная страница (для повторного разбора разметки)
     images: list[ImageCandidate] = field(default_factory=list)
     error: str = ""          # пусто => успех
     needs_manual_fix: bool = False
@@ -318,6 +319,7 @@ def extract_article(url: str) -> ExtractResult:
         return result
 
     doc = lhtml.fromstring(raw_html)
+    result.raw_html = raw_html
 
     # --- Заголовок источника ---
     result.title = (
@@ -345,6 +347,7 @@ def extract_article(url: str) -> ExtractResult:
     html_text = trafilatura.extract(
         raw_html, output_format="html", include_comments=False,
         include_tables=False, favor_recall=True,
+        include_formatting=True, include_links=True,
     )
     result.text_html = (html_text or "").strip()
     if not result.text_html and result.text:

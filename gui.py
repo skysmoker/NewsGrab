@@ -2,33 +2,51 @@
 from __future__ import annotations
 
 import os
+import json
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
 import warnings
+import webbrowser
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 warnings.filterwarnings("ignore", message=".*doesn't match a supported version.*")
 
 from app import config, saver
+from app import merger
 from app.pipeline import process_items
 from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
 
 TITLE = "NewsGrab — сбор новостей"
-VERSION = "1.3"
+VERSION = "1.4"
 PAD = 10
+
+
+def _screen_height() -> int:
+    """Высота рабочего стола без панели задач (px)."""
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetSystemMetrics(1)  # SM_CYFULLSCREEN
+    except Exception:  # noqa: BLE001 — не Windows или нет ctypes
+        return 900
 
 
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(TITLE)
-        self.root.geometry("980x720")
-        self.root.minsize(760, 560)
+        # окно не должно быть выше экрана, иначе нижняя панель уходит за край
+        width = 980
+        height = max(520, min(700, _screen_height() - 90))
+        x = max(0, (self.root.winfo_screenwidth() - width) // 2)
+        y = max(0, (self.root.winfo_screenheight() - height) // 3)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(760, 480)
+        self._bg_color = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
 
         # иконка окна (в exe берётся из ресурса, в исходниках — из файла)
         icon_path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(
@@ -40,6 +58,7 @@ class App:
                 pass
 
         self.texts: dict[str, tk.Text] = {}
+        self.links: list[tuple[str, str, tk.Label]] = []
         self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.last_out_dir = ""
@@ -55,6 +74,19 @@ class App:
 
     # ---------- интерфейс ----------
     def _build_ui(self) -> None:
+        # ---- нижняя панель: копирайт со ссылками (создаём ДО остального) ----
+        footer = ttk.Frame(self.root, padding=(PAD, 4, PAD, 4))
+        footer.pack(side="bottom", fill="x")
+        ttk.Separator(self.root, orient="horizontal").pack(side="bottom", fill="x")
+
+        self._link_label(footer, "© 2026 NewsGrab", None, "#6b7486")
+        self._link_label(footer, " · skysmoker", "https://github.com/skysmoker/",
+                         "#2563eb", underline=True)
+        self._link_label(footer, " · Telegram @SkySmoker", "https://t.me/WeForget",
+                         "#2563eb", underline=True)
+        self._link_label(footer, " · MIT License", None, "#6b7486")
+        self._link_label(footer, f" · версия {VERSION}", None, "#8a93a6")
+
         top = ttk.Frame(self.root, padding=(PAD, PAD, PAD, 0))
         top.pack(fill="x")
         ttk.Label(top, text="NewsGrab", font=("Segoe UI", 15, "bold")).pack(side="left")
@@ -95,6 +127,10 @@ class App:
         self.run_btn.pack(side="left")
         ttk.Button(actions, text="Открыть папку результатов",
                    command=self._open_output).pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Объединить разделы",
+                   command=self._merge).pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Очистить архив",
+                   command=self._clear_archive).pack(side="left", padx=(8, 0))
         self.progress = ttk.Progressbar(actions, mode="determinate")
         self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
 
@@ -107,9 +143,10 @@ class App:
         ttk.Checkbutton(options, text="Очистить вкладки после успешной обработки",
                         variable=self.clear_after_var).pack(side="left", padx=(18, 0))
 
+        # ---- нижняя панель: копирайт со ссылками (создаём ДО лога) ----
         log_frame = ttk.LabelFrame(self.root, text="Журнал", padding=6)
         log_frame.pack(fill="both", expand=False, padx=PAD, pady=(0, PAD))
-        self.log = tk.Text(log_frame, height=12, wrap="word", state="disabled",
+        self.log = tk.Text(log_frame, height=9, wrap="word", state="disabled",
                            font=("Consolas", 9), background="#fbfbfc")
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=log_scroll.set)
@@ -120,15 +157,26 @@ class App:
         self.log.tag_configure("error", foreground="#b42318")
         self.log.tag_configure("info", foreground="#4a5263")
 
-        footer = ttk.Frame(self.root, padding=(PAD, 0, PAD, 6))
-        footer.pack(fill="x", side="bottom")
-        ttk.Separator(footer, orient="horizontal").pack(fill="x", pady=(0, 5))
-        ttk.Label(
-            footer,
-            text="© 2026 NewsGrab · skysmoker · MIT License · версия "
-                 f"{VERSION} · github.com/skysmoker/NewsGrab",
-            foreground="#8a93a6", font=("Segoe UI", 8),
-        ).pack(side="left")
+    def _link_label(self, parent, text: str, url: str | None, color: str,
+                    underline: bool = False) -> None:
+        """Подпись; если задан url — кликабельная гиперссылка в браузере."""
+        label = tk.Label(parent, text=text, fg=color, bg=self._bg_color,
+                         font=("Segoe UI", 9, "underline" if underline else "normal"),
+                         cursor="hand2" if url else "")
+        if url:
+            label.bind("<Button-1>", lambda _e, u=url: self._open_url(u))
+            label.bind("<Enter>", lambda _e, w=label: w.configure(fg="#1d4ed8"))
+            label.bind("<Leave>", lambda _e, w=label, c=color: w.configure(fg=c))
+        label.pack(side="left")
+        if url:
+            self.links.append((text, url, label))
+
+    @staticmethod
+    def _open_url(url: str) -> None:
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001 — нет браузера по умолчанию
+            pass
 
     def _update_counters(self) -> None:
         total = 0
@@ -496,12 +544,17 @@ class App:
         self._log(f"Готово: ок {result.ok}, мало текста {result.short}, "
                   f"ошибок {result.failed}" + (f", пропущено {skipped}" if skipped else ""),
                   "ok")
+        for item in getattr(result, "merged", []):
+            self._log(f"Объединено — {item['section']}: {item['count']} статей "
+                      f"-> merged/{os.path.basename(item['html'])}", "ok")
         self._log(f"Сводка: {result.index_path}", "info")
         messagebox.showinfo(
             "Готово",
             f"Скачано статей: {len(result.summaries)}\n"
             f"Ок: {result.ok}, мало текста: {result.short}, ошибок: {result.failed}\n"
             + (f"Пропущено (уже были): {skipped}\n" if skipped else "")
+            + (f"Объединённых разделов: {len(getattr(result, 'merged', []))}\n"
+               if getattr(result, "merged", []) else "")
             + f"\nСводка: {result.index_path}",
         )
         # №2 — очищаем вкладки только если всё успешно (нет ошибок)
@@ -513,6 +566,106 @@ class App:
 
     def _finish_error(self) -> None:
         self.run_btn.configure(state="normal")
+
+    # ---------- объединение разделов ----------
+    def _merge(self) -> None:
+        """Собирает единые txt и html по каждому разделу за сегодня."""
+        out_dir = self.last_out_dir or saver.build_output_dir(datetime.now())
+        self.last_out_dir = out_dir
+        try:
+            results = merger.merge_all(out_dir)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"Не удалось объединить: {exc}", "error")
+            messagebox.showerror("Объединение", f"Ошибка: {exc}")
+            return
+
+        if not results:
+            self._log(f"Объединять нечего: в {out_dir} нет скачанных статей", "warn")
+            messagebox.showinfo(
+                "Объединение",
+                "В папке сегодняшнего дня пока нет статей.\n"
+                "Сначала обработайте ссылки, затем нажмите «Объединить разделы».")
+            return
+
+        # index.html пересобираем, чтобы в нём были ссылки на объединённые файлы
+        summaries = self._load_summaries(out_dir)
+        if summaries:
+            saver.write_index(summaries, out_dir)
+
+        lines = [f"{r['section']}: {r['count']} статей" for r in results]
+        for r in results:
+            self._log(f"Объединено — {r['section']}: {r['count']} статей -> "
+                      f"{os.path.relpath(r['html'], out_dir)}", "ok")
+        messagebox.showinfo(
+            "Объединение готово",
+            "Созданы документы:\n" + "\n".join(lines)
+            + f"\n\nПапка: {os.path.join(out_dir, 'merged')}")
+
+    # ---------- очистка архива ----------
+    def _clear_archive(self) -> None:
+        """Удаляет архив скачанных статей (папку output) после подтверждения."""
+        info = saver.archive_summary()
+        if not info["days"]:
+            self._log(f"Архив пуст: {info['path']}", "info")
+            messagebox.showinfo("Очистить архив", "Архив уже пуст — удалять нечего.")
+            return
+        answer = messagebox.askyesno(
+            "Очистить архив",
+            "Удалить все сохранённые статьи?\n\n"
+            f"Папка: {info['path']}\n"
+            f"Дней: {info['days']}, статей: {info['articles']}\n\n"
+            "Действие необратимо: тексты, картинки и объединённые "
+            "документы будут удалены с компьютера.",
+            icon="warning", default="no")
+        if not answer:
+            self._log("Очистка архива отменена", "info")
+            return
+        try:
+            removed = saver.clear_archive()
+        except OSError as exc:
+            self._log(f"Не удалось очистить архив: {exc}", "error")
+            messagebox.showerror("Очистить архив", f"Ошибка: {exc}")
+            return
+        self.last_out_dir = ""
+        self._log(f"Архив очищен: удалено дней — {removed['days']}, "
+                  f"статей — {removed['articles']}", "ok")
+        messagebox.showinfo(
+            "Очистить архив",
+            f"Архив очищен.\nУдалено дней: {removed['days']}, "
+            f"статей: {removed['articles']}.")
+
+    @staticmethod
+    def _load_summaries(out_dir: str) -> list[dict]:
+        """Сводки по уже сохранённым статьям — из meta.json в папках разделов."""
+        summaries: list[dict] = []
+        for section in SECTIONS + [saver.UNSORTED]:
+            section_dir = os.path.join(out_dir, section)
+            if not os.path.isdir(section_dir):
+                continue
+            folders = sorted(
+                (os.path.join(section_dir, n) for n in os.listdir(section_dir)
+                 if os.path.isdir(os.path.join(section_dir, n)) and n[:1].isdigit()),
+                key=lambda p: int(os.path.basename(p).split("_")[0] or 0),
+            )
+            for folder in folders:
+                try:
+                    with open(os.path.join(folder, "meta.json"), encoding="utf-8") as fh:
+                        meta = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                summaries.append({
+                    "folder": folder,
+                    "relative": os.path.relpath(folder, out_dir).replace("\\", "/"),
+                    "url": meta.get("url", ""),
+                    "section": section,
+                    "site": meta.get("site", ""),
+                    "title": meta.get("title") or meta.get("source_title", ""),
+                    "chars": meta.get("text_length", 0),
+                    "images": len(meta.get("images") or []),
+                    "needs_manual_fix": bool(meta.get("needs_manual_fix")),
+                    "error": meta.get("error", ""),
+                })
+        return summaries
 
     def _open_output(self) -> None:
         folder = self.last_out_dir or saver.build_output_dir(datetime.now())

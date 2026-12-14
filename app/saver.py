@@ -1,13 +1,21 @@
-"""Сохраняет статьи в output/<дата>/<Раздел>/NN_сайт/ и строит index.html."""
+"""Сохранение статей в output/<дата>/<Раздел>/NN_сайт/ и сводные файлы.
+
+Каждая статья сохраняется вместе с сырым HTML извлекательной разметки
+(`content.html`) — из него строятся объединённые документы с сохранением
+полужирного, курсива, подзаголовков и ссылок.
+"""
 from __future__ import annotations
 
 import json
 import logging
 import os
 import re
+import shutil
 from datetime import datetime
 from html import escape
 from urllib.parse import urlparse
+
+from lxml import etree, html as lhtml
 
 from . import config
 from .downloader import download_images
@@ -17,6 +25,15 @@ from .sections import SECTIONS
 log = logging.getLogger(__name__)
 
 UNSORTED = "_Без раздела"
+MERGED_FILE = "merged"
+SOURCE_FILE = "source.html"
+
+ALLOWED_TAGS = {
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "i", "em", "u",
+    "a", "ul", "ol", "li", "blockquote", "br", "hr", "figure", "figcaption",
+    "img", "table", "thead", "tbody", "tr", "td", "th", "sup", "sub", "code",
+    "pre", "span", "div",
+}
 
 
 def _safe_name(text: str, max_len: int = 40) -> str:
@@ -46,6 +63,117 @@ def _unique_dir(parent: str, prefix: str, site: str) -> str:
     return candidate
 
 
+def archive_summary(root: str | None = None) -> dict:
+    """Что лежит в архиве: сколько дней и сколько папок статей."""
+    root = root or config.OUTPUT_DIR
+    days = 0
+    articles = 0
+    if os.path.isdir(root):
+        for name in os.listdir(root):
+            day = os.path.join(root, name)
+            if not os.path.isdir(day):
+                continue
+            days += 1
+            for section in os.listdir(day):
+                section_dir = os.path.join(day, section)
+                if not os.path.isdir(section_dir):
+                    continue
+                articles += sum(
+                    1 for item in os.listdir(section_dir)
+                    if os.path.isdir(os.path.join(section_dir, item))
+                    and item[:1].isdigit())
+    return {"days": days, "articles": articles, "path": root}
+
+
+def clear_archive(root: str | None = None) -> dict:
+    """Удаляет архив скачанных статей (папку output целиком).
+
+    Возвращает сводку: сколько дней и папок статей удалено.
+    """
+    root = root or config.OUTPUT_DIR
+    summary = archive_summary(root)
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+        log.info("архив очищен: %s (%d дней, %d статей)",
+                 root, summary["days"], summary["articles"])
+    return summary
+
+
+_EMBEDDED_ATTRS = {"class", "id", "style", "width", "height", "srcset", "data-src"}
+
+
+def _strip_scripts(doc: etree._Element) -> None:
+    for el in list(doc.iter()):
+        if isinstance(el.tag, str) and el.tag.lower() in ("script", "noscript"):
+            parent = el.getparent()
+            if parent is not None:
+                parent.remove(el)
+
+
+def _keep_content_images(doc: etree._Element, folder: str) -> None:
+    """Оставляет в исходной странице картинки, сохранённые в папку статьи.
+
+    В `meta.json` записан список скачанных файлов (`img_01.jpg`, …), а порядок
+    картинок на странице может отличаться (превью og:image идёт первым).
+    Первые `<img>` страницы привязываем к скачанным файлам по порядку, а
+    лишние (рекламные баннеры, пиксели) убираем — так в `source.html` не
+    остаётся мусора, а при объединении легко найти картинки статьи.
+    """
+    images_dir = os.path.join(folder, "images")
+    if not os.path.isdir(images_dir):
+        return
+    try:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as fh:
+            saved = [item.get("file", "") for item in json.load(fh).get("images") or []]
+    except (OSError, ValueError):
+        saved = []
+    saved = [name for name in saved if os.path.isfile(os.path.join(images_dir, name))]
+    if not saved:
+        saved = sorted(os.listdir(images_dir))
+    for position, img in enumerate(list(doc.iter("img"))):
+        if position < len(saved):
+            img.attrib.clear()
+            img.set("src", f"images/{saved[position]}")
+        else:
+            parent = img.getparent()
+            if parent is not None:
+                parent.remove(img)
+
+
+def _save_source(folder: str, result: ExtractResult) -> None:
+    """Сохраняет исходный HTML статьи для повторного разбора при объединении."""
+    raw = getattr(result, "raw_html", "") or ""
+    if not raw.strip():
+        # нет исходной страницы — сохраняем уже извлечённую разметку
+        if not (result.text_html or "").strip():
+            return
+        with open(os.path.join(folder, SOURCE_FILE), "w", encoding="utf-8") as fh:
+            fh.write(result.text_html)
+        return
+    try:
+        doc = lhtml.fromstring(raw)
+    except (etree.ParserError, ValueError):
+        with open(os.path.join(folder, SOURCE_FILE), "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        return
+    _strip_scripts(doc)
+    _keep_content_images(doc, folder)
+    for el in list(doc.iter()):
+        if not isinstance(el.tag, str):
+            continue
+        tag = el.tag.lower()
+        if tag in ("link", "iframe", "embed", "object", "svg", "canvas", "button"):
+            parent = el.getparent()
+            if parent is not None:
+                parent.remove(el)
+            continue
+        for attr in list(el.attrib):
+            if attr not in _EMBEDDED_ATTRS and attr != "href" and attr != "src":
+                del el.attrib[attr]
+    with open(os.path.join(folder, SOURCE_FILE), "w", encoding="utf-8") as fh:
+        fh.write(etree.tostring(doc, encoding="unicode", method="html"))
+
+
 def save_article(result: ExtractResult, index: int, out_dir: str,
                  section: str | None = None, title_override: str = "") -> dict:
     """Складывает одну статью в out_dir/<Раздел>/NN_сайт/. Возвращает сводку."""
@@ -60,6 +188,19 @@ def save_article(result: ExtractResult, index: int, out_dir: str,
     with open(os.path.join(article_dir, "text.txt"), "w", encoding="utf-8") as fh:
         fh.write(result.text or "")
 
+    # извлечённая разметка отдельным файлом — её и объединяем позже
+    with open(os.path.join(article_dir, "content.html"), "w", encoding="utf-8") as fh:
+        fh.write(result.text_html or "")
+
+    # исходная страница: по ней объединение строит разметку с <b>/<i>/<a>
+    if not result.error:
+        try:
+            _save_source(article_dir, result)
+        except OSError as exc:  # noqa: BLE001 — не роняем сохранение статьи
+            log.warning("не удалось сохранить исходный HTML: %s", exc)
+
+    # картинки могли скачаться позже — дополняем source.html
+
     html_doc = (
         "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n"
         f"<title>{escape(title)}</title>\n</head>\n<body>\n"
@@ -72,13 +213,18 @@ def save_article(result: ExtractResult, index: int, out_dir: str,
 
     images = download_images(result.images[: config.MAX_IMAGES_PER_ARTICLE],
                              os.path.join(article_dir, "images"))
+    if images and not result.error:
+        try:
+            _save_source(article_dir, result)
+        except OSError as exc:  # noqa: BLE001
+            log.warning("не удалось обновить исходный HTML: %s", exc)
 
     meta = {
         "url": result.url,
         "site": _site_name(result.url),
         "section": section or UNSORTED,
         "source_title": result.title,
-        "title": title_override,
+        "title": title,
         "text_length": len(result.text),
         "needs_manual_fix": result.needs_manual_fix,
         "error": result.error,
@@ -152,6 +298,9 @@ def write_index(summaries: list[dict], out_dir: str) -> str:
         "a{color:#2563eb;text-decoration:none}\n"
         "a:hover{text-decoration:underline}\n"
         ".empty{color:#9aa2b1;padding:10px 2px}\n"
+        ".merged{margin-top:30px;padding:12px 16px;background:#fff;border-radius:10px;"
+        "box-shadow:0 1px 3px rgba(20,30,50,.06)}\n"
+        ".merged a{margin-right:18px}\n"
         "</style>\n</head>\n<body>\n<main>\n"
         f"<h1>Новости за {escape(os.path.basename(out_dir))}</h1>\n"
         f"<div class=\"summary\">Всего: <b>{len(summaries)}</b> &nbsp; "
@@ -169,6 +318,13 @@ def write_index(summaries: list[dict], out_dir: str) -> str:
         if not items:
             parts.append("<p class=\"empty\">Нет статей в этом разделе.</p>\n")
             continue
+        merged = f"{MERGED_FILE}/{_safe_name(section)}"
+        has_merged = os.path.isfile(os.path.join(out_dir, merged + ".html"))
+        if has_merged:
+            parts.append(
+                "<div class=\"merged\">Объединённый документ раздела: "
+                f"<a href=\"{escape(merged)}.html\">HTML</a>"
+                f"<a href=\"{escape(merged)}.txt\">TXT</a></div>\n")
         parts.append("<table>\n<thead><tr><th>#</th><th>Заголовок</th><th>Сайт</th>"
                      "<th>Текст</th><th>Картинок</th><th>Статус</th><th>Папка</th></tr></thead>\n<tbody>\n")
         for i, item in enumerate(items, 1):

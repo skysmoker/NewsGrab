@@ -112,16 +112,23 @@ def apply_update(new_file: str, target: str | None = None) -> None:
 
     Запущенный exe нельзя перезаписать, поэтому создаётся bat-скрипт,
     который ждёт завершения программы, заменяет файл и запускает новый.
+
+    Важно: старый процесс запускает новый **из своей папки программы**
+    (а не из %TEMP%). Иначе PyInstaller, убирая свою временную папку
+    `_MEI…` при выходе, удаляет `python312.dll` под работающим новым exe,
+    и тот падает с «Failed to load Python DLL». Папка программы при этом
+    остаётся, а временная раскладка создаётся заново.
     """
     target = target or current_exe()
-    bat_path = os.path.join(os.environ.get("TEMP", os.path.dirname(target)),
+    workdir = os.path.dirname(target)
+    bat_path = os.path.join(os.environ.get("TEMP", workdir),
                             "newsgrab_update.bat")
     script = (
         "@echo off\r\n"
         "ping 127.0.0.1 -n 3 >nul\r\n"
         f'copy /Y "{new_file}" "{target}" >nul\r\n'
         f'del "{new_file}" >nul 2>nul\r\n'
-        f'start "" "{target}"\r\n'
+        f'start "" /D "{workdir}" "{target}"\r\n'
         'del "%~f0" >nul 2>nul\r\n'
     )
     with open(bat_path, "w", encoding="ascii", errors="ignore") as fh:

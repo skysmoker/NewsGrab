@@ -322,3 +322,24 @@ def test_apply_update_writes_script(monkeypatch, tmp_path):
     assert target in script
     assert "copy /Y" in script
     assert started
+
+
+def test_update_restarts_exe_from_program_folder(monkeypatch, tmp_path):
+    """Новый exe запускается из папки программы, а не из %TEMP%.
+
+    Иначе старый процесс при выходе удалит свою папку `_MEI…` вместе с
+    `python312.dll`, и новый exe упадёт с «Failed to load Python DLL».
+    """
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **k: None)
+    program = tmp_path / "Programs" / "NewsGrab"
+    program.mkdir(parents=True)
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    monkeypatch.setenv("TEMP", str(temp))
+    target = str(program / "newsgrab.exe")
+    updater.apply_update(str(program / "newsgrab.exe.new"), target)
+    script = (temp / "newsgrab_update.bat").read_text(encoding="ascii")
+    start_line = next(line for line in script.splitlines()
+                      if line.strip().startswith("start"))
+    assert f'/D "{program}"' in start_line
+    assert str(temp) not in start_line

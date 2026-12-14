@@ -20,9 +20,10 @@ from app import config, merger, saver, sections, updater
 from app.pipeline import process_items
 from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
+from app.version import __version__
 
 TITLE = "NewsGrab — сбор новостей"
-VERSION = "1.5"
+VERSION = __version__
 PAD = 14
 
 # ---------- тема: крупные кнопки, крупные шрифты, ясные цвета ----------

@@ -25,6 +25,7 @@ from app.config import MIN_GOOD_TEXT
 from app.pipeline import process_items
 from app.sections import all_sections, normalize_section
 from app.sources import URL_RE, LinkItem, read_links
+from app.version import __version__
 
 
 def collect_items(inputs: list[str], default_section: str | None) -> list[LinkItem]:
@@ -59,6 +60,8 @@ def main() -> int:
     parser.add_argument("--no-merge", action="store_true",
                         help="не объединять статьи разделов в единый документ")
     parser.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
+    parser.add_argument("--version", action="version",
+                        version=f"NewsGrab {__version__}")
     args = parser.parse_args()
 
     logging.basicConfig(

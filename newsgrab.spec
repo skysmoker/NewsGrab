@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+﻿# -*- mode: python ; coding: utf-8 -*-
 """Сборка двух exe: pyinstaller newsgrab.spec
 
   dist/newsgrab.exe      — окно с вкладками (без консоли)
@@ -7,7 +7,12 @@
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
+import sys
+sys.path.insert(0, SPECPATH)
+from app.version import __version__ as APP_VERSION
+
 ICON = "icon.ico"
+VERSION_FILE = "version_info.txt"
 
 hiddenimports = (
     collect_submodules("trafilatura")
@@ -18,7 +23,7 @@ hiddenimports = (
     + collect_submodules("dawg_python")
     + ["readability", "PIL", "PIL.Image", "tkinter", "tkinter.ttk",
        "tkinter.filedialog", "tkinter.messagebox", "tkinter.font",
-       "windnd", "news", "gui", "ui_theme"]
+       "windnd", "news", "gui", "ui_theme", "app.version"]
 )
 datas = (collect_data_files("trafilatura")
          + collect_data_files("pymorphy3_dicts_ru")
@@ -53,6 +58,7 @@ gui_exe = EXE(
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
+    version=VERSION_FILE,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -90,6 +96,7 @@ cli_exe = EXE(
     upx_exclude=[],
     runtime_tmpdir=None,
     console=True,
+    version=VERSION_FILE,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -97,3 +104,4 @@ cli_exe = EXE(
     entitlements_file=None,
     icon=ICON,
 )
+

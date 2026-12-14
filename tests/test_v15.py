@@ -274,6 +274,23 @@ def test_clear_tabs_kept_on_error(app):
 
 
 # ---------- 6. обновления ----------
+def test_version_is_single_source():
+    """Окно и CLI берут версию из app/version.py — иначе программа
+    предлагает обновиться сама на себя (было: 1.5 против релиза 1.5.2)."""
+    import news
+    from app.version import __version__
+
+    assert gui.VERSION == __version__
+    assert news.__version__ == __version__
+
+
+def test_no_self_update():
+    """Установленная версия не считается старше самой себя."""
+    from app.version import __version__
+
+    assert not updater.is_newer(__version__, __version__)
+
+
 def test_parse_version_and_newer():
     assert updater.parse_version("v1.5.0") == (1, 5, 0)
     assert updater.parse_version("1.10") == (1, 10)

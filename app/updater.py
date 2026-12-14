@@ -61,16 +61,15 @@ def fetch_latest(version: str, timeout: int = TIMEOUT) -> dict | None:
     tag = str(data.get("tag_name") or "")
     if not tag:
         return None
-    exe_url = ""
-    for asset in data.get("assets") or []:
-        if asset.get("name") == EXE_ASSET:
-            exe_url = asset.get("browser_download_url") or ""
-            break
+    assets = [(str(a.get("name") or ""), str(a.get("browser_download_url") or ""))
+              for a in data.get("assets") or []]
+    exe_url = dict(assets).get(EXE_ASSET, "")
     return {
         "version": tag.lstrip("vV"),
         "tag": tag,
         "page": data.get("html_url") or "",
         "exe_url": exe_url,
+        "assets": assets,
         "notes": (data.get("body") or "").strip(),
     }
 

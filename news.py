@@ -23,7 +23,7 @@ for stream in (sys.stdout, sys.stderr):
 from app import saver
 from app.config import MIN_GOOD_TEXT
 from app.pipeline import process_items
-from app.sections import SECTIONS, normalize_section
+from app.sections import all_sections, normalize_section
 from app.sources import URL_RE, LinkItem, read_links
 
 
@@ -70,8 +70,8 @@ def main() -> int:
     if args.section:
         default_section = normalize_section(args.section)
         if not default_section:
-            print(f"Неизвестный раздел: {args.section}. Допустимо: {', '.join(SECTIONS)}",
-                  file=sys.stderr)
+            print(f"Неизвестный раздел: {args.section}. Допустимо: "
+                  f"{', '.join(all_sections())}", file=sys.stderr)
             return 2
 
     items = collect_items(args.inputs, default_section)

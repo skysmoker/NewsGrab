@@ -1,8 +1,8 @@
-"""Графическое окно NewsGrab: четыре вкладки-раздела для ссылок."""
+"""Графическое окно NewsGrab: вкладки-разделы для ссылок."""
 from __future__ import annotations
 
-import os
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -11,19 +11,40 @@ import tkinter as tk
 import warnings
 import webbrowser
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 warnings.filterwarnings("ignore", message=".*doesn't match a supported version.*")
 
-from app import config, saver
-from app import merger
+import ui_theme
+from app import config, merger, saver, sections, updater
 from app.pipeline import process_items
 from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
 
 TITLE = "NewsGrab — сбор новостей"
-VERSION = "1.4"
-PAD = 10
+VERSION = "1.5"
+PAD = 14
+
+# ---------- тема: крупные кнопки, крупные шрифты, ясные цвета ----------
+FONT_UI = ui_theme.FONT_UI
+FONT_SMALL = ui_theme.FONT_SMALL
+FONT_TITLE = ui_theme.FONT_TITLE
+FONT_TEXT = ui_theme.FONT_TEXT
+FONT_LOG = ui_theme.FONT_LOG
+FONT_FOOTER = ui_theme.FONT_FOOTER
+FONT_TAB = ui_theme.FONT_TAB
+
+BG = ui_theme.BG
+CARD = ui_theme.CARD
+BORDER = ui_theme.BORDER
+TEXT = ui_theme.TEXT
+MUTED = ui_theme.MUTED
+ACCENT = ui_theme.ACCENT
+DANGER = ui_theme.DANGER
+OK = ui_theme.OK
+WARN = ui_theme.WARN
+RoundButton = ui_theme.RoundButton
+RoundFrame = ui_theme.RoundFrame
 
 
 def _screen_height() -> int:
@@ -35,20 +56,30 @@ def _screen_height() -> int:
         return 900
 
 
+def _key(name: str) -> str:
+    """Ключ сравнения названий разделов без учёта регистра и лишних пробелов."""
+    return " ".join((name or "").split()).lower()
+
+
+def _configure_style(root: tk.Tk) -> tk.ttk.Style:
+    """Скруглённые вкладки, поля и прокрутка — из общей темы."""
+    return ui_theme.install_styles(root)
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(TITLE)
         # окно не должно быть выше экрана, иначе нижняя панель уходит за край
-        width = 980
-        height = max(520, min(700, _screen_height() - 90))
+        width = 1080
+        height = max(560, min(780, _screen_height() - 80))
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)
         y = max(0, (self.root.winfo_screenheight() - height) // 3)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(760, 480)
-        self._bg_color = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        self.root.minsize(820, 520)
+        self.style = _configure_style(self.root)
+        self._bg_color = BG
 
-        # иконка окна (в exe берётся из ресурса, в исходниках — из файла)
         icon_path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(
             os.path.abspath(__file__))), "icon.ico")
         if os.path.isfile(icon_path):
@@ -58,12 +89,14 @@ class App:
                 pass
 
         self.texts: dict[str, tk.Text] = {}
+        self.frames: dict[str, ttk.Frame] = {}
+        self.counters: dict[str, ttk.Label] = {}
         self.links: list[tuple[str, str, tk.Label]] = []
         self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.last_out_dir = ""
+        self._checked_update: str | None = None
 
-        # сохранение вставленных ссылок между запусками (№5)
         self.state_file = os.path.join(config.BASE_DIR, ".newsgrab_state.json")
         self._save_job: str | None = None
 
@@ -74,94 +107,147 @@ class App:
 
     # ---------- интерфейс ----------
     def _build_ui(self) -> None:
-        # ---- нижняя панель: копирайт со ссылками (создаём ДО остального) ----
-        footer = ttk.Frame(self.root, padding=(PAD, 4, PAD, 4))
+        # нижняя панель: копирайт со ссылками (создаём ДО остального)
+        footer = ttk.Frame(self.root, padding=(PAD, 6, PAD, 6))
         footer.pack(side="bottom", fill="x")
         ttk.Separator(self.root, orient="horizontal").pack(side="bottom", fill="x")
 
-        self._link_label(footer, "© 2026 NewsGrab", None, "#6b7486")
+        self._link_label(footer, "© 2026 NewsGrab", None, MUTED)
         self._link_label(footer, " · skysmoker", "https://github.com/skysmoker/",
-                         "#2563eb", underline=True)
+                         ACCENT, underline=True)
         self._link_label(footer, " · Telegram @SkySmoker", "https://t.me/WeForget",
-                         "#2563eb", underline=True)
-        self._link_label(footer, " · MIT License", None, "#6b7486")
+                         ACCENT, underline=True)
+        self._link_label(footer, " · MIT License", None, MUTED)
         self._link_label(footer, f" · версия {VERSION}", None, "#8a93a6")
+        RoundButton(footer, text="Проверить обновления",
+                   command=self._check_updates).pack(side="right")
 
-        top = ttk.Frame(self.root, padding=(PAD, PAD, PAD, 0))
-        top.pack(fill="x")
-        ttk.Label(top, text="NewsGrab", font=("Segoe UI", 15, "bold")).pack(side="left")
-        ttk.Label(top, text="  ссылки по одной на строку, в нужной вкладке-разделе",
-                  foreground="#6b7486").pack(side="left")
+        # журнал и панель действий
+        self._build_log()
+
+        head = ttk.Frame(self.root, padding=(PAD, PAD, PAD, 6))
+        head.pack(fill="x")
+        ttk.Label(head, text="NewsGrab", style="Title.TLabel").pack(side="left")
+        ttk.Label(head, text="   ссылки по одной на строку, в нужной вкладке-разделе",
+                  style="Muted.TLabel").pack(side="left")
+        # управление вкладками-разделами: новые разделы добавляет пользователь
+        self.remove_tab_btn = RoundButton(head, text="Удалить вкладку",
+                                         kind="danger",
+                                         command=self._remove_current_tab)
+        self.remove_tab_btn.pack(side="right")
+        RoundButton(head, text="Добавить вкладку",
+                   command=self._add_tab_dialog).pack(side="right", padx=(0, 8))
 
         self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=PAD, pady=PAD)
+        self.notebook.pack(fill="both", expand=True, padx=PAD, pady=(0, 8))
 
-        for section in SECTIONS:
-            frame = ttk.Frame(self.notebook, padding=6)
-            self.notebook.add(frame, text=f"  {section}  ")
+        for section in sections.all_sections():
+            self._add_tab(section)
 
-            bar = ttk.Frame(frame)
-            bar.pack(fill="x", pady=(0, 6))
-            ttk.Button(bar, text="Загрузить файл…",
-                       command=lambda s=section: self._load_file(s)).pack(side="left")
-            ttk.Button(bar, text="Очистить",
-                       command=lambda s=section: self._clear(s)).pack(side="left", padx=(6, 0))
-            self._counter_label = ttk.Label(bar, text="", foreground="#6b7486")
-            self._counter_label.pack(side="right")
+        self._build_actions()
+        self._update_counters()
 
-            text = tk.Text(frame, wrap="none", undo=True, font=("Consolas", 10))
-            scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
-            text.configure(yscrollcommand=scroll.set)
-            scroll.pack(side="right", fill="y")
-            text.pack(side="left", fill="both", expand=True)
-            text.bind("<KeyRelease>", lambda _e: self._on_text_change())
-            self._bind_text_shortcuts(text)
-            # перетаскивание файлов в поле (№3)
-            self._enable_drop(text, section)
-            self.texts[section] = text
+    def _build_log(self) -> None:
+        # карточка со скруглёнными углами
+        log_card = RoundFrame(self.root, height=150)
+        log_card.pack(fill="both", expand=False, padx=PAD, pady=(0, 6))
+        log_frame = log_card.body
 
-        actions = ttk.Frame(self.root, padding=(PAD, 0, PAD, 4))
-        actions.pack(fill="x")
-        self.run_btn = ttk.Button(actions, text="Обработать все вкладки",
-                                  command=self._run)
-        self.run_btn.pack(side="left")
-        ttk.Button(actions, text="Открыть папку результатов",
-                   command=self._open_output).pack(side="left", padx=(8, 0))
-        ttk.Button(actions, text="Объединить разделы",
-                   command=self._merge).pack(side="left", padx=(8, 0))
-        ttk.Button(actions, text="Очистить архив",
-                   command=self._clear_archive).pack(side="left", padx=(8, 0))
-        self.progress = ttk.Progressbar(actions, mode="determinate")
-        self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        # кнопки журнала — в строке заголовка карточки, чтобы не занимать высоту
+        head = ttk.Frame(log_frame, style="Card.TFrame")
+        head.pack(fill="x", pady=(0, 6))
+        ttk.Label(head, text="Журнал", style="CardMuted.TLabel").pack(side="left")
+        ttk.Label(head, text="  · скачанные статьи остаются в папке результатов",
+                  style="CardMuted.TLabel").pack(side="left")
+        RoundButton(head, text="Очистить журнал", kind="normal", bg=CARD,
+                    command=self._clear_log).pack(side="right")
+        RoundButton(head, text="Скопировать журнал", kind="normal", bg=CARD,
+                    command=self._copy_log).pack(side="right", padx=(0, 8))
 
-        options = ttk.Frame(self.root, padding=(PAD, 0, PAD, 4))
+        body = ttk.Frame(log_frame, style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+        self.log = tk.Text(body, height=3, wrap="word", state="disabled",
+                           font=FONT_LOG, background=CARD, foreground=TEXT,
+                           relief="flat", padx=8, pady=4, bd=0)
+        log_scroll = ttk.Scrollbar(body, orient="vertical", command=self.log.yview)
+        self.log.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+        self.log.tag_configure("ok", foreground=OK)
+        self.log.tag_configure("warn", foreground=WARN)
+        self.log.tag_configure("error", foreground=DANGER)
+        self.log.tag_configure("info", foreground=MUTED)
+
+    def _build_actions(self) -> None:
+        options = ttk.Frame(self.root, padding=(PAD, 0, PAD, 2))
         options.pack(fill="x")
         self.skip_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(options, text="Пропускать уже скачанные ссылки",
                         variable=self.skip_var).pack(side="left")
-        self.clear_after_var = tk.BooleanVar(value=True)
+        # по умолчанию ссылки остаются во вкладках — так надёжнее
+        self.clear_after_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(options, text="Очистить вкладки после успешной обработки",
-                        variable=self.clear_after_var).pack(side="left", padx=(18, 0))
+                        variable=self.clear_after_var).pack(side="left", padx=(20, 0))
 
-        # ---- нижняя панель: копирайт со ссылками (создаём ДО лога) ----
-        log_frame = ttk.LabelFrame(self.root, text="Журнал", padding=6)
-        log_frame.pack(fill="both", expand=False, padx=PAD, pady=(0, PAD))
-        self.log = tk.Text(log_frame, height=9, wrap="word", state="disabled",
-                           font=("Consolas", 9), background="#fbfbfc")
-        log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
-        self.log.configure(yscrollcommand=log_scroll.set)
-        log_scroll.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
-        self.log.tag_configure("ok", foreground="#146c43")
-        self.log.tag_configure("warn", foreground="#8a5b00")
-        self.log.tag_configure("error", foreground="#b42318")
-        self.log.tag_configure("info", foreground="#4a5263")
+        actions = ttk.Frame(self.root, padding=(PAD, 6, PAD, 4))
+        actions.pack(fill="x")
+        self.run_btn = RoundButton(actions, text="Обработать все вкладки",
+                                  kind="accent", command=self._run)
+        self.run_btn.pack(side="left")
+        RoundButton(actions, text="Открыть папку результатов",
+                   command=self._open_output).pack(side="left", padx=(10, 0))
+        RoundButton(actions, text="Объединить разделы",
+                   command=self._merge).pack(side="left", padx=(10, 0))
+        RoundButton(actions, text="Очистить архив", kind="danger",
+                   command=self._clear_archive).pack(side="left", padx=(10, 0))
+        self.progress = ttk.Progressbar(actions, mode="determinate")
+        self.progress.pack(side="left", fill="x", expand=True, padx=(16, 0))
+
+    def _add_tab(self, section: str) -> ttk.Frame:
+        """Создаёт вкладку-раздел с полем ссылок и счётчиком."""
+        frame = ttk.Frame(self.notebook, padding=(4, 10, 4, 4))
+        self.notebook.add(frame, text=f"  {section}  ")
+
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(0, 8))
+        RoundButton(bar, text="Загрузить файл…",
+                    command=lambda s=section: self._load_file(s)).pack(side="left")
+        RoundButton(bar, text="Очистить",
+                    command=lambda s=section: self._clear(s)).pack(side="left", padx=(8, 0))
+        counter = ttk.Label(bar, text="", style="Muted.TLabel")
+        counter.pack(side="right")
+
+        # поле ссылок — карточка со скруглёнными углами
+        card = RoundFrame(frame, radius=10, padding=6)
+        card.pack(fill="both", expand=True)
+        inner = card.body
+        text = tk.Text(inner, wrap="none", undo=True, font=FONT_TEXT,
+                       height=4, background=CARD, foreground=TEXT, relief="flat",
+                       borderwidth=0, padx=8, pady=6, insertwidth=2)
+        scroll = ttk.Scrollbar(inner, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+        self._bind_text_shortcuts(text)
+        self._enable_drop(text, section)
+        self.texts[section] = text
+        self.frames[section] = frame
+        self.counters[section] = counter
+        return frame
+
+    def _remove_tab(self, section: str) -> None:
+        frame = self.frames.pop(section, None)
+        self.texts.pop(section, None)
+        self.counters.pop(section, None)
+        if frame is not None:
+            self.notebook.forget(frame)
+            frame.destroy()
 
     def _link_label(self, parent, text: str, url: str | None, color: str,
                     underline: bool = False) -> None:
         """Подпись; если задан url — кликабельная гиперссылка в браузере."""
-        label = tk.Label(parent, text=text, fg=color, bg=self._bg_color,
-                         font=("Segoe UI", 9, "underline" if underline else "normal"),
+        label = tk.Label(parent, text=text, fg=color, bg=BG, font=FONT_FOOTER,
                          cursor="hand2" if url else "")
         if url:
             label.bind("<Button-1>", lambda _e, u=url: self._open_url(u))
@@ -178,17 +264,171 @@ class App:
         except Exception:  # noqa: BLE001 — нет браузера по умолчанию
             pass
 
+    # ---------- вкладки-разделы ----------
+    def _current_section(self) -> str | None:
+        try:
+            index = self.notebook.index(self.notebook.select())
+        except tk.TclError:
+            return None
+        names = list(self.texts.keys())
+        return names[index] if 0 <= index < len(names) else None
+
+    def _add_tab_dialog(self) -> None:
+        """Спрашивает название и создаёт новую вкладку-раздел.
+
+        Своё окно вместо simpledialog: он не работает с кириллицей и
+        возвращается в цикле, если ввод не удалось прочитать.
+        """
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Новая вкладка-раздел")
+        dialog.configure(bg=BG)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        body = ttk.Frame(dialog, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Название раздела",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(body, text="Так же будет называться папка со статьями.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
+
+        entry = tk.Entry(body, font=("Segoe UI", 12), width=34,
+                         relief="solid", borderwidth=1, bg=CARD)
+        entry.pack(fill="x", ipady=6)
+        entry.focus_set()
+        # вставка из буфера: без горячих клавиш по умолчанию Tk она не работает
+        def paste(_event=None) -> str:
+            try:
+                entry.insert("insert", self.root.clipboard_get())
+            except tk.TclError:
+                pass
+            return "break"
+
+        entry.bind("<Control-v>", paste)
+        entry.bind("<Control-V>", paste)
+        entry.bind("<Shift-Insert>", paste)
+
+        hint = ttk.Label(body, text="", foreground=DANGER, style="TLabel")
+        hint.pack(anchor="w", pady=(6, 0))
+
+        result: dict[str, str | None] = {"name": None}
+
+        def on_ok(_event=None) -> None:
+            raw = entry.get()
+            cleaned = sections.clean_section_name(raw)
+            if not cleaned:
+                if not raw.strip():
+                    hint.configure(text="Введите название.")
+                else:
+                    hint.configure(text="Название содержит недопустимые символы.")
+                return
+            result["name"] = cleaned
+            dialog.destroy()
+
+        def on_cancel(_event=None) -> None:
+            dialog.destroy()
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(14, 0))
+        RoundButton(buttons, text="Добавить", kind="accent", bg=BG,
+                    command=on_ok).pack(side="right")
+        RoundButton(buttons, text="Отмена", bg=BG,
+                    command=on_cancel).pack(side="right", padx=(0, 8))
+        entry.bind("<Return>", on_ok)
+        entry.bind("<Escape>", on_cancel)
+        dialog.bind("<Escape>", on_cancel)
+
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_height()) // 3
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dialog.wait_window()
+
+        if result["name"]:
+            self.add_tab(result["name"])
+
+    def add_tab(self, name: str) -> str | None:
+        """Добавляет вкладку; возвращает итоговое название или None."""
+        cleaned = sections.clean_section_name(name)
+        if not cleaned:
+            messagebox.showerror(
+                "Новая вкладка",
+                "Название пустое или содержит недопустимые символы.\n"
+                "Введите название обычными буквами.")
+            return None
+        existing = sections.normalize_section(cleaned)
+        if existing:
+            if existing in self.texts:
+                # раздел уже есть — просто переходим на его вкладку
+                self.notebook.select(self.frames[existing])
+                self._log(f"Раздел «{existing}» уже существует", "info")
+                return existing
+            cleaned = existing
+        else:
+            cleaned = sections.add_custom(cleaned)
+        self._add_tab(cleaned)
+        self.notebook.select(self.frames[cleaned])
+        self._update_counters()
+        self._log(f"Добавлена вкладка «{cleaned}»", "info")
+        return cleaned
+
+    def _remove_current_tab(self) -> None:
+        section = self._current_section()
+        if section:
+            self.remove_tab(section)
+
+    def remove_tab(self, section: str) -> bool:
+        """Удаляет вкладку-раздел. Скачанные статьи на диске остаются."""
+        if _key(section) in {_key(s) for s in SECTIONS}:
+            messagebox.showinfo(
+                "Удалить вкладку",
+                f"«{section}» — стандартный раздел, его удалить нельзя.\n"
+                "Можно удалить только вкладки, добавленные вами.")
+            return False
+        if len(self.texts) <= 1:
+            messagebox.showinfo("Удалить вкладку", "Последнюю вкладку удалить нельзя.")
+            return False
+        content = self.texts.get(section)
+        if content is not None and content.get("1.0", "end").strip():
+            answer = messagebox.askyesno(
+                "Удалить вкладку",
+                f"Во вкладке «{section}» есть необработанные ссылки.\n"
+                "Удалить вкладку вместе с ними?", icon="warning", default="no")
+            if not answer:
+                return False
+        self._remove_tab(section)
+        sections.remove_custom(section)
+        self._update_counters()
+        self._on_text_change()
+        self._log(f"Удалена вкладка «{section}»", "info")
+        return True
+
     def _update_counters(self) -> None:
         total = 0
+        tabs = list(self.notebook.tabs())
         for section, text in self.texts.items():
             count = sum(1 for line in text.get("1.0", "end").splitlines()
                         if line.strip() and not line.strip().startswith("#"))
             total += count
-            tab_id = self.notebook.tabs()[SECTIONS.index(section)]
             suffix = f" ({count})" if count else ""
-            self.notebook.tab(tab_id, text=f"  {section}{suffix}  ")
+            try:
+                index = list(self.texts.keys()).index(section)
+                self.notebook.tab(tabs[index], text=f"  {section}{suffix}  ")
+            except (IndexError, tk.TclError):
+                pass
+            counter = self.counters.get(section)
+            if counter is not None:
+                counter.configure(text=f"Ссылок: {count}" if count else "Ссылок нет")
         self.run_btn.configure(
-            text=f"Обработать все вкладки ({total})" if total else "Обработать все вкладки")
+            text=f"Обработать все вкладки ({total})" if total
+            else "Обработать все вкладки")
+        self._update_remove_button()
+
+    def _update_remove_button(self) -> None:
+        section = self._current_section()
+        removable = bool(section) and _key(section) not in {_key(s) for s in SECTIONS}
+        self.remove_tab_btn.configure(state="normal" if removable else "disabled")
 
     def _load_file(self, section: str) -> None:
         path = filedialog.askopenfilename(
@@ -358,7 +598,7 @@ class App:
 
     def _show_menu(self, event, text: tk.Text) -> None:
         """Контекстное меню по правой кнопке."""
-        menu = tk.Menu(self.root, tearoff=0)
+        menu = tk.Menu(self.root, tearoff=0, font=FONT_UI)
         has_sel = False
         try:
             text.get("sel.first", "sel.last")
@@ -379,7 +619,7 @@ class App:
             # не оставляем меню в памяти (иначе накапливаются Tcl-команды)
             self.root.after(100, menu.destroy)
 
-    # ---------- перетаскивание файлов (№3) ----------
+    # ---------- перетаскивание файлов ----------
     def _enable_drop(self, widget: tk.Text, section: str) -> None:
         """Принимает перетащенные .txt/.csv/.xlsx и вставляет ссылки в вкладку."""
         try:
@@ -414,9 +654,8 @@ class App:
         self._on_text_change()
         self._log(f"Добавлено из {os.path.basename(path)}: {len(items)} ссылок", "info")
 
-    # ---------- сохранение состояния (№5) ----------
+    # ---------- сохранение состояния ----------
     def _restore_state(self) -> None:
-        import json
         try:
             with open(self.state_file, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -427,9 +666,10 @@ class App:
             if text is not None and content:
                 text.insert("1.0", content)
         self._on_text_change()
+
     def _save_state(self) -> None:
-        import json
-        data = {"tabs": {s: t.get("1.0", "end").rstrip("\n") for s, t in self.texts.items()}}
+        data = {"tabs": {s: t.get("1.0", "end").rstrip("\n")
+                         for s, t in self.texts.items()}}
         try:
             with open(self.state_file, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, ensure_ascii=False)
@@ -466,6 +706,17 @@ class App:
             self.log.see("end")
             self.log.configure(state="disabled")
         self.root.after(100, self._drain_log)
+
+    def _clear_log(self) -> None:
+        """Очищает окно журнала (скачанные статьи не затрагиваются)."""
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+
+    def _copy_log(self) -> None:
+        text = self.log.get("1.0", "end-1c")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
 
     # ---------- запуск ----------
     def _collect(self) -> list[LinkItem]:
@@ -557,11 +808,15 @@ class App:
                if getattr(result, "merged", []) else "")
             + f"\nСводка: {result.index_path}",
         )
-        # №2 — очищаем вкладки только если всё успешно (нет ошибок)
-        if self.clear_after_var.get() and result.failed == 0:
-            for text in self.texts.values():
-                text.delete("1.0", "end")
-            self._log("Вкладки очищены (все ссылки обработаны без ошибок)", "info")
+        # очищаем вкладки только если всё успешно (нет ошибок) и галочка включена
+        if self.clear_after_var.get():
+            if result.failed == 0:
+                for text in self.texts.values():
+                    text.delete("1.0", "end")
+                self._log("Вкладки очищены (все ссылки обработаны без ошибок)", "info")
+            else:
+                self._log(f"Вкладки не очищены: ошибок — {result.failed}. "
+                          "Ошибочные ссылки можно исправить и повторить.", "warn")
         self._on_text_change()
 
     def _finish_error(self) -> None:
@@ -634,11 +889,94 @@ class App:
             f"Архив очищен.\nУдалено дней: {removed['days']}, "
             f"статей: {removed['articles']}.")
 
+    # ---------- проверка обновлений ----------
+    def _check_updates(self, silent: bool = False) -> None:
+        """Ищет новую версию на GitHub в фоне (не блокирует окно)."""
+        if self._checked_update == "running":
+            return
+        self._checked_update = "running"
+        if not silent:
+            self._log("Проверяю обновления на GitHub…", "info")
+        threading.Thread(target=self._check_updates_work,
+                         args=(silent,), daemon=True).start()
+
+    def _check_updates_work(self, silent: bool) -> None:
+        info = updater.fetch_latest(VERSION)
+        self.root.after(0, lambda: self._updates_ready(info, silent))
+
+    def _updates_ready(self, info: dict | None, silent: bool) -> None:
+        self._checked_update = "done"
+        if info is None:
+            self._log("Не удалось проверить обновления (нет связи с GitHub)", "warn")
+            if not silent:
+                messagebox.showinfo(
+                    "Обновления",
+                    "Не удалось проверить обновления: нет связи с GitHub.\n"
+                    "Проверьте интернет и попробуйте ещё раз.")
+            return
+        if not updater.is_newer(info["version"], VERSION):
+            self._log(f"Обновлений нет: у вас последняя версия {VERSION}", "ok")
+            if not silent:
+                messagebox.showinfo(
+                    "Обновления",
+                    f"У вас последняя версия NewsGrab {VERSION}.")
+            return
+
+        self._log(f"Доступна новая версия {info['version']} (у вас {VERSION})", "warn")
+        if not updater.is_frozen() or not info.get("exe_url"):
+            messagebox.showinfo(
+                "Доступно обновление",
+                f"Вышла новая версия NewsGrab {info['version']}.\n"
+                f"У вас: {VERSION}.\n\nОткрываю страницу загрузки.")
+            if info.get("page"):
+                self._open_url(info["page"])
+            return
+
+        answer = messagebox.askyesno(
+            "Доступно обновление",
+            f"Вышла новая версия NewsGrab {info['version']}.\n"
+            f"У вас: {VERSION}.\n\n"
+            "Скачать и установить сейчас? Программа перезапустится.",
+            icon="info", default="yes")
+        if not answer:
+            self._log("Обновление отложено", "info")
+            return
+        self._log(f"Скачиваю обновление {info['version']}…", "info")
+        threading.Thread(target=self._download_update,
+                         args=(info,), daemon=True).start()
+
+    def _download_update(self, info: dict) -> None:
+        try:
+            target = updater.current_exe()
+            new_file = updater.download_exe(info["exe_url"], target)
+        except OSError as exc:
+            self.root.after(0, lambda: self._update_failed(str(exc)))
+            return
+        self.root.after(0, lambda: self._install_update(new_file))
+
+    def _update_failed(self, message: str) -> None:
+        self._log(message, "error")
+        messagebox.showerror("Обновление", message)
+
+    def _install_update(self, new_file: str) -> None:
+        self._log("Обновление скачано — программа перезапустится", "ok")
+        try:
+            self._save_state()
+            updater.apply_update(new_file)
+        except OSError as exc:
+            self._log(f"Не удалось установить обновление: {exc}", "error")
+            messagebox.showerror(
+                "Обновление",
+                f"Не удалось установить обновление: {exc}\n"
+                "Скачайте новую версию со страницы релизов.")
+            return
+        self.root.destroy()
+
     @staticmethod
     def _load_summaries(out_dir: str) -> list[dict]:
         """Сводки по уже сохранённым статьям — из meta.json в папках разделов."""
         summaries: list[dict] = []
-        for section in SECTIONS + [saver.UNSORTED]:
+        for section in sections.all_sections() + [saver.UNSORTED]:
             section_dir = os.path.join(out_dir, section)
             if not os.path.isdir(section_dir):
                 continue
@@ -678,11 +1016,10 @@ class App:
 
 def main() -> None:
     root = tk.Tk()
-    try:
-        root.tk.call("tk", "scaling", 1.25)
-    except tk.TclError:
-        pass
-    App(root)
+    # масштаб берём из системы: принудительный 1.25 на 100 % растягивал окно
+    app = App(root)
+    # тихая проверка обновлений при запуске (не мешает работе)
+    root.after(2500, lambda: app._check_updates(silent=True))
     root.mainloop()
 
 

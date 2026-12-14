@@ -28,7 +28,7 @@ import trafilatura
 from lxml import etree, html as lhtml
 
 from .saver import ALLOWED_TAGS, MERGED_FILE, UNSORTED, _safe_name
-from .sections import SECTIONS
+from .sections import all_sections
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,24 @@ def _read_meta(folder: str) -> dict:
 
 def _meta(folder: str) -> dict:
     return _read_meta(folder)
+
+
+_STYLE_COLOR_RE = re.compile(r"(?<![\w-])color\s*:\s*[^;\"'>]+;?", re.I)
+
+
+def _strip_colors(markup: str, source: str = "") -> str:
+    """Убирает цвет шрифта из разметки статьи — текст должен быть чёрным.
+
+    Стили бывают и внутри разметки, и в `<style>` исходной страницы:
+    проверяем оба источника, чтобы не оставить цветной текст.
+    """
+    if "color" not in markup and "color" not in source:
+        return markup
+    # объявления внутри <style> (CSS сайта) выбрасываем целиком,
+    # в инлайн-стилях убираем только цвет — остальное оформление не мешает
+    markup = re.sub(r"<style\b[^>]*>.*?</style>", "", markup,
+                    flags=re.I | re.S)
+    return _STYLE_COLOR_RE.sub("", markup)
 
 
 def _saved_source(folder: str, meta: dict) -> str:
@@ -789,7 +807,8 @@ def _article_html(folder: str, out_dir: str, number: int,
     title = meta.get("title") or meta.get("source_title") or os.path.basename(folder)
     url = meta.get("url") or ""
     site = meta.get("site") or ""
-    markup = _clean_markup(_raw_markup(folder), folder, out_dir)
+    markup = _strip_colors(_clean_markup(_raw_markup(folder), folder, out_dir),
+                           _saved_source(folder, _meta(folder)))
     # если в разметке нет форматирования или картинок — берём XML trafilatura
     # по исходному HTML статьи (source.html рядом с content.html)
     if not re.search(r"<(b|strong|i|em)\b", markup) or "<img" not in markup:
@@ -799,7 +818,7 @@ def _article_html(folder: str, out_dir: str, number: int,
             if rich:
                 # исходная страница — самый полный источник: и разметка,
                 # и картинки; content.html берём, если разбор не дал текста
-                cleaned = _clean_markup(rich, folder, out_dir)
+                cleaned = _strip_colors(_clean_markup(rich, folder, out_dir))
                 if cleaned:
                     markup = cleaned
     if images_dir:
@@ -842,7 +861,7 @@ HTML_HEAD = (
     "<title>{title}</title>\n"
     "<style>\n"
     "body{font:16px/1.65 -apple-system,'Segoe UI',Roboto,Arial,sans-serif;"
-    "margin:0;background:#f6f7f9;color:#1d2330}\n"
+    "margin:0;background:#f6f7f9;color:#000}\n"
     "main{max-width:820px;margin:0 auto;padding:28px 20px 60px;background:#fff}\n"
     "h1{font-size:26px;margin:0 0 6px}\n"
     ".summary{color:#6b7486;margin-bottom:26px}\n"
@@ -898,7 +917,7 @@ def merge_section(out_dir: str, section: str) -> dict | None:
 
 def merge_all(out_dir: str, sections: list[str] | None = None) -> list[dict]:
     """Объединяет все разделы (или указанные). Возвращает список результатов."""
-    targets = list(sections) if sections else SECTIONS + [UNSORTED]
+    targets = list(sections) if sections else all_sections() + [UNSORTED]
     results = []
     for section in targets:
         res = merge_section(out_dir, section)
@@ -909,7 +928,7 @@ def merge_all(out_dir: str, sections: list[str] | None = None) -> list[dict]:
 
 def section_for_url(out_dir: str, url: str) -> str | None:
     """Находит раздел статьи по её адресу (нужно для кнопки в окне)."""
-    for section in SECTIONS + [UNSORTED]:
+    for section in all_sections() + [UNSORTED]:
         section_dir = os.path.join(out_dir, section)
         if not os.path.isdir(section_dir):
             continue

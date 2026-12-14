@@ -17,7 +17,8 @@ hiddenimports = (
     + collect_submodules("pymorphy3_dicts_ru")
     + collect_submodules("dawg_python")
     + ["readability", "PIL", "PIL.Image", "tkinter", "tkinter.ttk",
-       "tkinter.filedialog", "tkinter.messagebox", "windnd", "news", "gui"]
+       "tkinter.filedialog", "tkinter.messagebox", "tkinter.font",
+       "windnd", "news", "gui", "ui_theme"]
 )
 datas = (collect_data_files("trafilatura")
          + collect_data_files("pymorphy3_dicts_ru")

@@ -20,7 +20,7 @@ from lxml import etree, html as lhtml
 from . import config
 from .downloader import download_images
 from .extractor import ExtractResult
-from .sections import SECTIONS
+from .sections import all_sections
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +101,18 @@ def clear_archive(root: str | None = None) -> dict:
 
 _EMBEDDED_ATTRS = {"class", "id", "style", "width", "height", "srcset", "data-src"}
 
+# Цвет текста статьи: тёмно-серый из темы сайтов заменяем на чистый чёрный
+PAGE_STYLE = (
+    "<style>\n"
+    "body{color:#000;background:#fff;font:17px/1.65 -apple-system,'Segoe UI',"
+    "Roboto,Arial,sans-serif;margin:0}\n"
+    "main{max-width:820px;margin:0 auto;padding:28px 20px 60px}\n"
+    "p,h1,h2,h3,h4,h5,h6,li,td,th,div,span,blockquote,figcaption{color:#000}\n"
+    "a{color:#2563eb;text-decoration:none}a:hover{text-decoration:underline}\n"
+    "img{max-width:100%;height:auto;border-radius:8px;margin:12px 0}\n"
+    "</style>\n"
+)
+
 
 def _strip_scripts(doc: etree._Element) -> None:
     for el in list(doc.iter()):
@@ -108,6 +120,35 @@ def _strip_scripts(doc: etree._Element) -> None:
             parent = el.getparent()
             if parent is not None:
                 parent.remove(el)
+
+
+_COLOR_RE = re.compile(r"(?<![\w-])color\s*:\s*[^;\"'}]+;?", re.I)
+
+
+def _strip_text_colors(doc: etree._Element) -> None:
+    """Убирает цвет шрифта из инлайн-стилей: текст должен быть чёрным."""
+    for el in doc.iter():
+        if not isinstance(el.tag, str):
+            continue
+        style = el.get("style")
+        if not style:
+            continue
+        if el.tag.lower() == "img":
+            # у картинок цвет не важен, остальное оформление тоже не нужно
+            el.attrib.pop("style", None)
+            continue
+        cleaned = _COLOR_RE.sub("", style).strip(" ;")
+        if cleaned:
+            el.set("style", cleaned)
+        else:
+            del el.attrib["style"]
+
+
+def _strip_text_colors_html(markup: str) -> str:
+    """Убирает цвет шрифта из готовой разметки статьи (текст — чёрный)."""
+    if "color" not in markup:
+        return markup
+    return _COLOR_RE.sub("", markup)
 
 
 def _keep_content_images(doc: etree._Element, folder: str) -> None:
@@ -157,7 +198,13 @@ def _save_source(folder: str, result: ExtractResult) -> None:
             fh.write(raw)
         return
     _strip_scripts(doc)
+    _strip_text_colors(doc)
     _keep_content_images(doc, folder)
+    # таблицы стилей и скрипты на странице не нужны: они перекрашивают текст
+    for style in list(doc.iter("style")):
+        parent = style.getparent()
+        if parent is not None:
+            parent.remove(style)
     for el in list(doc.iter()):
         if not isinstance(el.tag, str):
             continue
@@ -203,10 +250,10 @@ def save_article(result: ExtractResult, index: int, out_dir: str,
 
     html_doc = (
         "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n"
-        f"<title>{escape(title)}</title>\n</head>\n<body>\n"
+        f"<title>{escape(title)}</title>\n{PAGE_STYLE}</head>\n<body>\n<main>\n"
         f"<h1>{escape(title)}</h1>\n"
         f"<p><em>Источник: <a href=\"{escape(result.url)}\">{escape(result.url)}</a></em></p>\n"
-        f"{result.text_html or ''}\n</body>\n</html>\n"
+        f"{_strip_text_colors_html(result.text_html or '')}\n</main>\n</body>\n</html>\n"
     )
     with open(os.path.join(article_dir, "text.html"), "w", encoding="utf-8") as fh:
         fh.write(html_doc)
@@ -265,7 +312,7 @@ def _status(summary: dict) -> str:
 
 def write_index(summaries: list[dict], out_dir: str) -> str:
     """Создаёт index.html — сводную таблицу всех статей за день."""
-    sections = SECTIONS + [UNSORTED]
+    sections = all_sections() + [UNSORTED]
     grouped: dict[str, list[dict]] = {s: [] for s in sections}
     for item in summaries:
         grouped.setdefault(item["section"], []).append(item)

@@ -1,0 +1,121 @@
+"""Проверка обновлений на GitHub и скачивание нового exe.
+
+Работает только для собранной программы (PyInstaller): обновляет сам
+`newsgrab.exe` рядом с запущенным файлом. Из исходников проверка только
+сообщает, какая версия доступна.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+import requests
+
+from .config import USER_AGENT
+
+REPO = "skysmoker/NewsGrab"
+RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+EXE_ASSET = "newsgrab.exe"
+TIMEOUT = 15
+
+
+def parse_version(value: str) -> tuple[int, ...]:
+    """«v1.5.0» → (1, 5, 0); мусор после цифр отбрасывается."""
+    numbers = re.findall(r"\d+", value or "")
+    return tuple(int(n) for n in numbers[:4]) or (0,)
+
+
+def is_newer(latest: str, current: str) -> bool:
+    return parse_version(latest) > parse_version(current)
+
+
+def is_frozen() -> bool:
+    """Программа запущена как собранный exe, а не из исходников."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def fetch_latest(version: str, timeout: int = TIMEOUT) -> dict | None:
+    """Последний релиз на GitHub: версия, страница, адрес exe (или None)."""
+    try:
+        response = requests.get(
+            RELEASES_URL, timeout=timeout,
+            headers={"Accept": "application/vnd.github+json",
+                     "User-Agent": f"NewsGrab/{version}"})
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError, OSError):
+        return None
+
+    tag = str(data.get("tag_name") or "")
+    if not tag:
+        return None
+    exe_url = ""
+    for asset in data.get("assets") or []:
+        if asset.get("name") == EXE_ASSET:
+            exe_url = asset.get("browser_download_url") or ""
+            break
+    return {
+        "version": tag.lstrip("vV"),
+        "tag": tag,
+        "page": data.get("html_url") or "",
+        "exe_url": exe_url,
+        "notes": (data.get("body") or "").strip(),
+    }
+
+
+def download_exe(url: str, target: str, timeout: int = 180,
+                 on_progress=None) -> str:
+    """Скачивает новый exe во временный файл рядом с программой."""
+    temp = target + ".new"
+    try:
+        with requests.get(url, stream=True, timeout=timeout,
+                          headers={"User-Agent": USER_AGENT}) as response:
+            response.raise_for_status()
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            with open(temp, "wb") as fh:
+                for chunk in response.iter_content(1024 * 256):
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if on_progress and total:
+                        on_progress(done, total)
+        if os.path.getsize(temp) < 1024 * 1024:
+            raise OSError("скачанный файл слишком мал — похоже, это не программа")
+    except (requests.RequestException, OSError) as exc:
+        if os.path.exists(temp):
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+        raise OSError(f"Не удалось скачать обновление: {exc}") from exc
+    return temp
+
+
+def current_exe() -> str:
+    return os.path.abspath(sys.executable if is_frozen() else sys.argv[0])
+
+
+def apply_update(new_file: str, target: str | None = None) -> None:
+    """Подменяет запущенный exe после выхода программы и перезапускает её.
+
+    Запущенный exe нельзя перезаписать, поэтому создаётся bat-скрипт,
+    который ждёт завершения программы, заменяет файл и запускает новый.
+    """
+    target = target or current_exe()
+    bat_path = os.path.join(os.environ.get("TEMP", os.path.dirname(target)),
+                            "newsgrab_update.bat")
+    script = (
+        "@echo off\r\n"
+        "ping 127.0.0.1 -n 3 >nul\r\n"
+        f'copy /Y "{new_file}" "{target}" >nul\r\n'
+        f'del "{new_file}" >nul 2>nul\r\n'
+        f'start "" "{target}"\r\n'
+        'del "%~f0" >nul 2>nul\r\n'
+    )
+    with open(bat_path, "w", encoding="ascii", errors="ignore") as fh:
+        fh.write(script)
+    subprocess.Popen(["cmd", "/c", bat_path],
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

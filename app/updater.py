@@ -28,8 +28,17 @@ def parse_version(value: str) -> tuple[int, ...]:
     return tuple(int(n) for n in numbers[:4]) or (0,)
 
 
+def _trim(version: tuple[int, ...]) -> tuple[int, ...]:
+    """(1, 5, 0) → (1, 5): хвостовые нули не считаются разницей версий."""
+    version = tuple(version)
+    while len(version) > 1 and version[-1] == 0:
+        version = version[:-1]
+    return version
+
+
 def is_newer(latest: str, current: str) -> bool:
-    return parse_version(latest) > parse_version(current)
+    """Новая версия только строго выше: 1.5.0 и 1.5 — одна и та же версия."""
+    return _trim(parse_version(latest)) > _trim(parse_version(current))
 
 
 def is_frozen() -> bool:

@@ -344,6 +344,92 @@ def test_apply_update_writes_script(monkeypatch, tmp_path):
     assert started
 
 
+def test_is_frozen_detects_source_and_exe(monkeypatch):
+    """В исходниках (python gui.py) is_frozen() == False, у exe — True."""
+    monkeypatch.delattr(updater.sys, "frozen", raising=False)
+    assert updater.is_frozen() is False
+    monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
+    assert updater.is_frozen() is True
+
+
+def test_download_exe_keeps_target_byte_for_byte(monkeypatch, tmp_path):
+    """Автообновление: exe скачивается рядом с программой и не портится."""
+    blob = b"MZ" + os.urandom(1024 * 1024 + 17)
+    import hashlib
+
+    class Resp:
+        headers = {"Content-Length": str(len(blob))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1024):
+            for i in range(0, len(blob), chunk_size):
+                yield blob[i:i + chunk_size]
+
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: Resp())
+    program = tmp_path / "Programs" / "NewsGrab"
+    program.mkdir(parents=True)
+    target = str(program / "newsgrab.exe")
+    open(target, "wb").write(b"old exe")
+    seen = []
+    new_file = updater.download_exe("https://example/newsgrab.exe", target,
+                                    on_progress=lambda d, t: seen.append((d, t)))
+    assert new_file == target + ".new"
+    assert open(new_file, "rb").read() == blob
+    assert hashlib.sha256(open(new_file, "rb").read()).hexdigest() == \
+        hashlib.sha256(blob).hexdigest()
+    assert seen and seen[-1] == (len(blob), len(blob))
+    # старый exe до установки не тронут
+    assert open(target, "rb").read() == b"old exe"
+
+
+def test_download_exe_rejects_tiny_file(monkeypatch, tmp_path):
+    class Resp:
+        headers = {"Content-Length": "10"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1024):
+            yield b"x" * 10
+
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: Resp())
+    target = str(tmp_path / "newsgrab.exe")
+    with pytest.raises(OSError):
+        updater.download_exe("https://example/newsgrab.exe", target)
+    assert not os.path.exists(target + ".new")
+
+
+def test_apply_update_script_copies_and_removes_new_file(monkeypatch, tmp_path):
+    """bat-скрипт обновления: ждёт завершения, копирует, удаляет .new, запускает из папки программы."""
+    started = []
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda cmd, **k: started.append(cmd))
+    monkeypatch.setenv("TEMP", str(tmp_path / "Temp"))
+    (tmp_path / "Temp").mkdir()
+    program = tmp_path / "Programs" / "NewsGrab"
+    program.mkdir(parents=True)
+    target = str(program / "newsgrab.exe")
+    updater.apply_update(str(program / "newsgrab.exe.new"), target)
+    script = (tmp_path / "Temp" / "newsgrab_update.bat").read_text(encoding="ascii")
+    assert f'copy /Y "{program / "newsgrab.exe.new"}" "{target}"' in script
+    assert f'del "{program / "newsgrab.exe.new"}"' in script
+    assert started == [["cmd", "/c", str(tmp_path / "Temp" / "newsgrab_update.bat")]]
+
+
 def test_update_restarts_exe_from_program_folder(monkeypatch, tmp_path):
     """Новый exe запускается из папки программы, а не из %TEMP%.
 

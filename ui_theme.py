@@ -278,9 +278,15 @@ class TabStrip(tk.Canvas):
         """Имя выбранного раздела без счётчика ссылок в скобках."""
         if self._selected is None:
             return None
-        name = self._selected
+        return self._strip_counter(self._selected)
+
+    @staticmethod
+    def _strip_counter(name: str | None) -> str | None:
+        """Снимает суффикс « (n)» со счётчиком: «Интеграции (6)» -> «Интеграции»."""
+        if name is None:
+            return None
         if name.endswith(")") and " (" in name:
-            name = name.rsplit(" (", 1)[0]
+            return name.rsplit(" (", 1)[0]
         return name
 
     # ---------- отрисовка ----------
@@ -318,12 +324,21 @@ class TabStrip(tk.Canvas):
 
     def _on_click(self, event) -> None:
         name = self._hit(event)
-        if name is None or name == self._selected:
+        if name is None:
+            return
+        if name == self._selected:
+            # клик по уже выбранной вкладке тоже повторяет выбор: если её поле
+            # почему-то скрыто, оно вернётся на место
+            if self._command is not None:
+                self._command(self._strip_counter(name))
             return
         self._selected = name
         self._redraw()
         if self._command is not None:
-            self._command(name)
+            # команде отдаём имя раздела без счётчика: «Интеграции (6)» ->
+            # «Интеграции». Иначе при непустых вкладках обработчик не находит
+            # раздел, и все вкладки прячутся (регресс 1.5.3).
+            self._command(self._strip_counter(name))
 
     def _on_motion(self, event) -> None:
         name = self._hit(event)

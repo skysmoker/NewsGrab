@@ -248,6 +248,10 @@ class App:
     # ---------- переключение вкладок ----------
     def _select_tab(self, section: str) -> None:
         """Показывает поле выбранного раздела."""
+        section = ui_theme.TabStrip._strip_counter(section) or section
+        if section not in self.frames:
+            # имя могло прийти со счётчиком или устаревшим разделом
+            section = self._current_section() or next(iter(self.frames), "")
         for name, frame in self.frames.items():
             if name == section:
                 frame.pack(fill="both", expand=True)

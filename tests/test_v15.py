@@ -141,6 +141,8 @@ def app(root, monkeypatch, tmp_path):
     for child in root.winfo_children():
         child.destroy()
     monkeypatch.setattr(sections, "CONFIG_FILE", str(tmp_path / "sections.json"))
+    # состояние вкладок — во временную папку, чтобы не трогать рабочую копию
+    monkeypatch.setattr(config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: None)
     monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **k: None)
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
@@ -211,11 +213,12 @@ def test_counter_shows_links(app):
     assert "2" in app.counters["Аналитика"].cget("text")
 
 
-def test_custom_tab_survives_restart(app, root, monkeypatch):
+def test_custom_tab_survives_restart(app, root, monkeypatch, tmp_path):
     app.add_tab("Спорт")
     app._save_state_now()
     for child in root.winfo_children():
         child.destroy()
+    monkeypatch.setattr(config, "BASE_DIR", str(tmp_path))
     again = gui.App(root)
     root.update()
     assert "Спорт" in again.texts

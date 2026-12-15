@@ -9,6 +9,7 @@ import tkinter as tk
 import pytest
 
 import gui
+from app import config
 
 
 @pytest.fixture(scope="module")
@@ -23,10 +24,12 @@ def root():
 
 
 @pytest.fixture
-def app(root):
+def app(root, monkeypatch, tmp_path):
     for child in root.winfo_children():
         child.destroy()
     root.clipboard_clear()
+    # состояние вкладок — во временную папку, чтобы не трогать рабочую копию
+    monkeypatch.setattr(config, "BASE_DIR", str(tmp_path))
     a = gui.App(root)
     # каждый тест стартует с пустых вкладок (состояние могло сохраниться на диск)
     for text in a.texts.values():

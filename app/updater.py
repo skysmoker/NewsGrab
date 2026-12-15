@@ -122,9 +122,21 @@ def apply_update(new_file: str, target: str | None = None) -> None:
     workdir = os.path.dirname(target)
     bat_path = os.path.join(os.environ.get("TEMP", workdir),
                             "newsgrab_update.bat")
+    # Ждём, пока завершится ИМЕННО этот процесс (по PID), а не по таймеру:
+    # bat может стартовать с задержкой, и по таймеру окно нового exe успело бы
+    # подняться при ещё живом старом процессе. Пока старый процесс не вышел,
+    # новый exe не запускаем — так у нового процесса своя временная папка _MEI.
+    # Если процесс уже недоступен (редкий случай), ждём таймер 2 с.
     script = (
         "@echo off\r\n"
-        "ping 127.0.0.1 -n 3 >nul\r\n"
+        "setlocal enabledelayedexpansion\r\n"
+        f"set PID={os.getpid()}\r\n"
+        ":wait\r\n"
+        f'tasklist /FI "PID eq %PID%" /NH | findstr /C:"%PID%" >nul\r\n'
+        "if not errorlevel 1 (\r\n"
+        "  ping 127.0.0.1 -n 2 >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
         f'copy /Y "{new_file}" "{target}" >nul\r\n'
         f'del "{new_file}" >nul 2>nul\r\n'
         f'start "" /D "{workdir}" "{target}"\r\n'

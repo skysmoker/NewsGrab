@@ -27,11 +27,31 @@ def _save(data: dict) -> None:
         pass
 
 
+LAST_DAY_KEY = "_last_day"
+
+
+def last_day() -> str:
+    """Дата последнего обработанного дня («ГГГГ-ММ-ДД») или ''."""
+    value = _load().get(LAST_DAY_KEY)
+    return value if isinstance(value, str) and value else ""
+
+
+def remember_last_day(day: str) -> None:
+    """Запоминает последний обработанный день для объединения/.doc после
+    перезапуска (в т.ч. после автообновления)."""
+    if not day:
+        return
+    data = _load()
+    if data.get(LAST_DAY_KEY) != day:
+        data[LAST_DAY_KEY] = day
+        _save(data)
+
+
 def already_downloaded(url: str) -> bool:
     """Была ли ссылка успешно обработана ранее (есть локальная папка)."""
     data = _load()
     entry = data.get(url)
-    if not entry:
+    if not isinstance(entry, dict):
         return False
     folder = entry.get("folder")
     return bool(folder) and os.path.isdir(folder)

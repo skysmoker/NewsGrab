@@ -221,6 +221,20 @@ def _save_source(folder: str, result: ExtractResult) -> None:
         fh.write(etree.tostring(doc, encoding="unicode", method="html"))
 
 
+def _date_from_saved(article_dir: str, result: ExtractResult) -> str:
+    """Дата публикации из сохранённого source.html (если экстрактор её не нашёл)."""
+    try:
+        from .extractor import extract_published_date
+        raw = ""
+        path = os.path.join(article_dir, SOURCE_FILE)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read()
+        return extract_published_date(raw or result.raw_html, result.text)
+    except Exception:  # noqa: BLE001 — дата не критична для сохранения статьи
+        return ""
+
+
 def save_article(result: ExtractResult, index: int, out_dir: str,
                  section: str | None = None, title_override: str = "") -> dict:
     """Складывает одну статью в out_dir/<Раздел>/NN_сайт/. Возвращает сводку."""
@@ -276,6 +290,7 @@ def save_article(result: ExtractResult, index: int, out_dir: str,
         "needs_manual_fix": result.needs_manual_fix,
         "error": result.error,
         "images": images,
+        "published_at": result.published_at or _date_from_saved(article_dir, result),
         "processed_at": datetime.now().isoformat(timespec="seconds"),
     }
     with open(os.path.join(article_dir, "meta.json"), "w", encoding="utf-8") as fh:
@@ -367,11 +382,22 @@ def write_index(summaries: list[dict], out_dir: str) -> str:
             continue
         merged = f"{MERGED_FILE}/{_safe_name(section)}"
         has_merged = os.path.isfile(os.path.join(out_dir, merged + ".html"))
-        if has_merged:
+        docx_name = f"{MERGED_FILE}/{_safe_name(section)}.docx"
+        doc_name = f"{MERGED_FILE}/{_safe_name(section)}.doc"
+        has_docx = os.path.isfile(os.path.join(out_dir, docx_name))
+        has_doc = os.path.isfile(os.path.join(out_dir, doc_name))
+        if has_merged or has_docx or has_doc:
+            links = ""
+            if has_merged:
+                links += (f"<a href=\"{escape(merged)}.html\">HTML</a>"
+                          f"<a href=\"{escape(merged)}.txt\">TXT</a>")
+            if has_docx:
+                links += f"<a href=\"{escape(docx_name)}\">Word (.docx)</a>"
+            if has_doc:
+                links += f"<a href=\"{escape(doc_name)}\">Word 97-2003 (.doc)</a>"
             parts.append(
                 "<div class=\"merged\">Объединённый документ раздела: "
-                f"<a href=\"{escape(merged)}.html\">HTML</a>"
-                f"<a href=\"{escape(merged)}.txt\">TXT</a></div>\n")
+                + links + "</div>\n")
         parts.append("<table>\n<thead><tr><th>#</th><th>Заголовок</th><th>Сайт</th>"
                      "<th>Текст</th><th>Картинок</th><th>Статус</th><th>Папка</th></tr></thead>\n<tbody>\n")
         for i, item in enumerate(items, 1):

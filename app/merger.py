@@ -800,15 +800,14 @@ def _copy_images(markup: str, folder: str, images_dir: str) -> str:
     return "".join(etree.tostring(c, encoding="unicode", method="html") for c in doc)
 
 
-def _article_html(folder: str, out_dir: str, number: int,
-                  images_dir: str | None = None) -> tuple[str, str]:
-    """HTML-фрагмент и текст одной статьи."""
+def _article_markup(folder: str, out_dir: str) -> str:
+    """Очищенная разметка статьи (без картинок со страницы, но с <b>/<i>/<a>).
+
+    Общая для HTML-объединения и сборки Word-документа.
+    """
     meta = _meta(folder)
-    title = meta.get("title") or meta.get("source_title") or os.path.basename(folder)
-    url = meta.get("url") or ""
-    site = meta.get("site") or ""
     markup = _strip_colors(_clean_markup(_raw_markup(folder), folder, out_dir),
-                           _saved_source(folder, _meta(folder)))
+                           _saved_source(folder, meta))
     # если в разметке нет форматирования или картинок — берём XML trafilatura
     # по исходному HTML статьи (source.html рядом с content.html)
     if not re.search(r"<(b|strong|i|em)\b", markup) or "<img" not in markup:
@@ -821,6 +820,17 @@ def _article_html(folder: str, out_dir: str, number: int,
                 cleaned = _strip_colors(_clean_markup(rich, folder, out_dir))
                 if cleaned:
                     markup = cleaned
+    return markup
+
+
+def _article_html(folder: str, out_dir: str, number: int,
+                  images_dir: str | None = None) -> tuple[str, str]:
+    """HTML-фрагмент и текст одной статьи."""
+    meta = _meta(folder)
+    title = meta.get("title") or meta.get("source_title") or os.path.basename(folder)
+    url = meta.get("url") or ""
+    site = meta.get("site") or ""
+    markup = _article_markup(folder, out_dir)
     if images_dir:
         markup = _copy_images(markup, folder, images_dir)
     plain = _plain_text(markup)

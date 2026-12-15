@@ -84,6 +84,7 @@ class ExtractResult:
     images: list[ImageCandidate] = field(default_factory=list)
     error: str = ""          # пусто => успех
     needs_manual_fix: bool = False
+    published_at: str = ""   # дата публикации (ISO «ГГГГ-ММ-ДД»), если найдена
 
 
 def fetch_html(url: str) -> str:
@@ -292,6 +293,113 @@ def _fill_sizes(cands: list[ImageCandidate], limit: int = 5) -> None:
             continue
 
 
+_MONTHS_RU = {
+    "январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6,
+    "июл": 7, "август": 8, "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12,
+}
+
+
+def _parse_date_text(text: str) -> str:
+    """Дата из строки («17 декабря 2026», «15.12.2026», «2026-12-15T…») -> ISO."""
+    if not text:
+        return ""
+    text = " ".join(str(text).split())
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    m = re.search(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", text)
+    if m:
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    m = re.search(r"(\d{1,2})\s+([а-яё]+)[а-яё]*\s+(\d{4})", text, re.I)
+    if m:
+        word = m.group(2).lower()
+        month = (_MONTHS_RU.get(word[:7]) or _MONTHS_RU.get(word[:6])
+                 or _MONTHS_RU.get(word[:3]))
+        if word.startswith("март"):
+            month = 3
+        elif word.startswith("ма"):
+            month = 5
+        if month and 1 <= int(m.group(1)) <= 31:
+            return f"{int(m.group(3)):04d}-{month:02d}-{int(m.group(1)):02d}"
+    return ""
+
+
+def _visible_page_date(doc) -> str:
+    """Дата из видимого текста страницы: среди первых 200 узлов-абзацев ищем
+    строку с полной датой («15 декабря 2026», «15.12.2026»)."""
+    checked = 0
+    for el in doc.iter():
+        if not isinstance(el.tag, str) or el.tag.lower() not in (
+                "p", "div", "span", "time", "h1", "h2", "h3", "td", "li"):
+            continue
+        if len(el) > 12:
+            continue
+        node_text = " ".join(el.text_content().split())
+        if not (6 <= len(node_text) <= 80) or not re.search(r"\d{4}", node_text):
+            continue
+        checked += 1
+        if checked > 200:
+            break
+        value = _parse_date_text(node_text)
+        if value:
+            return value
+    return ""
+
+
+def extract_published_date(raw_html: str, text: str = "") -> str:
+    """Дата публикации страницы (ISO-строка «ГГГГ-ММ-ДД» или '').
+
+    Порядок: <meta> с датой -> JSON-LD -> <time> -> видимый текст страницы ->
+    trafilatura -> начало текста статьи.
+    """
+    if not raw_html:
+        return ""
+    try:
+        doc = lhtml.fromstring(raw_html)
+    except Exception:  # noqa: BLE001
+        doc = None
+    if doc is not None:
+        for el in doc.iter("meta"):
+            key = (el.get("property") or el.get("name") or el.get("itemprop") or "").lower()
+            if not re.search(r"date|time|publish", key) or "modified" in key or "update" in key:
+                continue
+            value = _parse_date_text(el.get("content") or "")
+            if value:
+                return value
+        for script in doc.xpath("//script[@type='application/ld+json']/text()"):
+            m = re.search(r'"(?:datePublished|dateCreated)"\s*:\s*"([^"]+)"', script)
+            if m:
+                value = _parse_date_text(m.group(1))
+                if value:
+                    return value
+        for el in doc.iter("time"):
+            value = _parse_date_text(el.get("datetime") or "")
+            if value:
+                return value
+        for el in doc.iter("time"):
+            value = _parse_date_text(" ".join(el.text_content().split()))
+            if value:
+                return value
+        value = _visible_page_date(doc)
+        if value:
+            return value
+    try:
+        import trafilatura
+        meta = trafilatura.extract_metadata(raw_html)
+        value = _parse_date_text(getattr(meta, "date", "") or "")
+        if value:
+            return value
+    except Exception:  # noqa: BLE001
+        pass
+    for line in (text or "").splitlines()[:6]:
+        value = _parse_date_text(line)
+        if value:
+            return value
+    return ""
+
+
 def _meta_content(doc, prop: str) -> str:
     for el in doc.iter("meta"):
         p = el.get("property") or el.get("name") or ""
@@ -370,5 +478,8 @@ def extract_article(url: str) -> ExtractResult:
     result.images = _dedupe(result.images)
     result.images.sort(key=lambda c: -c.score)
     _fill_sizes(result.images)
+
+    # --- дата публикации (для .doc/.docx и meta.json) ---
+    result.published_at = extract_published_date(raw_html, result.text)
 
     return result

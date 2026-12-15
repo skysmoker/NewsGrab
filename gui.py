@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 warnings.filterwarnings("ignore", message=".*doesn't match a supported version.*")
 
 import ui_theme
-from app import config, merger, saver, sections, updater
+from app import config, docx_builder, history, merger, saver, sections, updater
 from app.pipeline import process_items
 from app.sections import SECTIONS
 from app.sources import LinkItem, read_links
@@ -96,6 +96,13 @@ class App:
         self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.last_out_dir = ""
+        # последний обработанный день: после перезапуска (в т.ч. после
+        # автообновления) объединение и .doc работают с тем же днём, пока он есть
+        saved_day = history.last_day()
+        if saved_day:
+            candidate = os.path.join(config.OUTPUT_DIR, saved_day)
+            if os.path.isdir(candidate):
+                self.last_out_dir = candidate
         self._checked_update: str | None = None
 
         self.state_file = os.path.join(config.BASE_DIR, ".newsgrab_state.json")
@@ -207,6 +214,8 @@ class App:
                    command=self._open_output).pack(side="left", padx=(10, 0))
         RoundButton(actions, text="Объединить разделы",
                    command=self._merge).pack(side="left", padx=(10, 0))
+        RoundButton(actions, text="Собрать .doc-файл",
+                    command=self._build_doc).pack(side="left", padx=(10, 0))
         RoundButton(actions, text="Очистить архив", kind="danger",
                    command=self._clear_archive).pack(side="left", padx=(10, 0))
         self.progress = ttk.Progressbar(actions, mode="determinate")
@@ -821,6 +830,18 @@ class App:
         for item in getattr(result, "merged", []):
             self._log(f"Объединено — {item['section']}: {item['count']} статей "
                       f"-> merged/{os.path.basename(item['html'])}", "ok")
+        # после обработки дня запоминаем его: «Объединить разделы» и
+        # «Собрать .doc-файл» после перезапуска (и после автообновления)
+        # работают с этим днём, а не с пустой сегодняшней папкой
+        self._remember_day(self.last_out_dir)
+        # ссылки на Word-документы в index.html появляются, если они уже собраны
+        summaries = self._load_summaries(self.last_out_dir)
+        if summaries and os.path.isdir(os.path.join(self.last_out_dir, saver.MERGED_FILE)):
+            try:
+                saver.write_index(summaries, self.last_out_dir)
+            except Exception:  # noqa: BLE001 — сводка не должна ломать завершение
+                pass
+        self._save_state()
         self._log(f"Сводка: {result.index_path}", "info")
         messagebox.showinfo(
             "Готово",
@@ -850,6 +871,7 @@ class App:
         """Собирает единые txt и html по каждому разделу за сегодня."""
         out_dir = self.last_out_dir or saver.build_output_dir(datetime.now())
         self.last_out_dir = out_dir
+        self._remember_day(out_dir)
         try:
             results = merger.merge_all(out_dir)
         except Exception as exc:  # noqa: BLE001
@@ -878,6 +900,75 @@ class App:
             "Объединение готово",
             "Созданы документы:\n" + "\n".join(lines)
             + f"\n\nПапка: {os.path.join(out_dir, 'merged')}")
+
+    @staticmethod
+    def _remember_day(out_dir: str) -> None:
+        """Запоминает день в .newsgrab_history.json: после перезапуска (и после
+        автообновления) объединение и .doc работают с тем же днём."""
+        try:
+            day = os.path.basename(os.path.normpath(out_dir))
+            if day:
+                history.remember_last_day(day)
+        except Exception:  # noqa: BLE001 — не критично
+            pass
+
+    # ---------- Word-документ (.docx/.doc) ----------
+    def _build_doc(self) -> None:
+        """Собирает один Word-документ со всеми статьями дня (без картинок)."""
+        out_dir = self.last_out_dir or saver.build_output_dir(datetime.now())
+        self.last_out_dir = out_dir
+        self._remember_day(out_dir)
+        try:
+            results = docx_builder.build_all(out_dir, target_dir=out_dir)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"Не удалось собрать .doc-файл: {exc}", "error")
+            messagebox.showerror("Собрать .doc-файл", f"Ошибка: {exc}")
+            return
+
+        if not results:
+            self._log(f"Собирать нечего: в {out_dir} нет скачанных статей", "warn")
+            messagebox.showinfo(
+                "Собрать .doc-файл",
+                "В папке сегодняшнего дня пока нет статей.\n"
+                "Сначала обработайте ссылки, затем нажмите «Собрать .doc-файл».")
+            return
+
+        combined = next((r for r in results if r.get("kind") == "combined"), None)
+        combined_doc = next((r for r in results if r.get("kind") == "combined_doc"), None)
+        per_section = [r for r in results if r.get("kind") == "docx"]
+        for r in results:
+            kind = r.get("kind")
+            if kind in ("combined", "combined_doc"):
+                self._log(f"Word-документ: {r['count']} статей -> "
+                          f"{os.path.relpath(r.get('docx') or r['doc'], out_dir)}", "ok")
+            elif kind == "docx":
+                self._log(f"Word-документ раздела «{r['section']}»: {r['count']} статей -> "
+                          f"{os.path.relpath(r['docx'], out_dir)}", "ok")
+            else:
+                self._log(f"Копия для Word 97-2003 раздела «{r['section']}»: {r['count']} статей -> "
+                          f"{os.path.relpath(r['doc'], out_dir)}", "ok")
+        missing = combined.get("missing_dates", 0) if combined else 0
+        lines = []
+        if combined:
+            lines.append(f"{os.path.basename(combined['docx'])} — {combined['count']} статей (Word)")
+        if combined_doc:
+            lines.append(f"{os.path.basename(combined_doc['doc'])} — копия в формате Word 97-2003 (RTF)")
+        if per_section:
+            lines.append("По разделам: " + ", ".join(
+                os.path.basename(r["docx"]) + f" ({r['count']})" for r in per_section))
+        if missing:
+            lines.append(f"Без даты публикации: {missing} (в тексте — «Дата публикации не указана»)")
+        # index.html — чтобы в сводке появились ссылки на Word-документы
+        summaries = self._load_summaries(out_dir)
+        if summaries:
+            try:
+                saver.write_index(summaries, out_dir)
+            except Exception as exc:  # noqa: BLE001 — сводка не критична
+                self._log(f"Не удалось обновить index.html: {exc}", "warn")
+        messagebox.showinfo(
+            "Готово — Word-документ",
+            "Создан документ для Word (без изображений):\n" + "\n".join(lines)
+            + f"\n\nПапка: {out_dir}")
 
     # ---------- очистка архива ----------
     def _clear_archive(self) -> None:

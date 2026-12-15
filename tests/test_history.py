@@ -46,3 +46,14 @@ def test_history_file_corrupt_does_not_crash(tmp_path, monkeypatch):
     path.write_text("not json", encoding="utf-8")
     monkeypatch.setattr(history, "HISTORY_FILE", str(path))
     assert history.already_downloaded("https://x.ru/1") is False
+
+
+def test_last_day_remembered():
+    assert history.last_day() == ""
+    history.remember_last_day("2026-12-15")
+    assert history.last_day() == "2026-12-15"
+    # запись прошлых статей не затирает день
+    history.remember("https://x.ru/1", r"C:\nonexistent\folder\zzz")
+    assert history.last_day() == "2026-12-15"
+    # служебный ключ не считается ссылкой
+    assert history.already_downloaded(history.LAST_DAY_KEY) is False
